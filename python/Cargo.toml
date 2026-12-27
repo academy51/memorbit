@@ -1,6 +1,6 @@
 [package]
 name = "memorbit-python"
-version = "0.0.1"
+version.workspace = true
 edition = "2024"
 license = "MIT"
 publish = false
@@ -8,6 +8,9 @@ publish = false
 [lib]
 name = "_core"
 crate-type = ["cdylib"]
+
+[features]
+vendored-openssl = ["memorbit/vendored-openssl"]
 
 [dependencies]
 memorbit = { path = "../core" }

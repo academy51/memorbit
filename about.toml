@@ -1,0 +1,27 @@
+# Settings for cargo-about, which writes THIRD_PARTY_LICENSES.txt.
+# In order of preference. Apache-2.0 first, because its text is complete even for
+# a crate that ships no licence file.
+accepted = ["Apache-2.0", "MIT", "Apache-2.0 WITH LLVM-exception", "BSL-1.0", "Unicode-3.0", "Unlicense", "Zlib"]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+ignore-dev-dependencies = true
+private = { ignore = true }
+
+# This crate holds the OpenSSL source, which has its own licence file.
+[openssl-src.clarify]
+license = "(MIT OR Apache-2.0) AND Apache-2.0"
+
+[[openssl-src.clarify.files]]
+path = "LICENSE-MIT"
+license = "MIT"
+checksum = "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397"
+
+[[openssl-src.clarify.files]]
+path = "openssl/LICENSE.txt"
+license = "Apache-2.0"
+checksum = "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a"

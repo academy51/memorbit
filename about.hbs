@@ -1,0 +1,20 @@
+Open source software in the memorbit packages
+
+The packages on PyPI contain compiled code from the projects below. Which ones
+depends on the system. They also contain parts of the Rust standard library
+(MIT OR Apache-2.0, https://github.com/rust-lang/rust) and SQLite (public domain,
+https://sqlite.org/copyright.html).
+
+This file is generated. To update it, see "Releasing" in README.md.
+{{#each licenses}}
+
+================================================================================
+{{{name}}}
+
+Used by:
+{{#each used_by}}
+- {{{crate.name}}} {{{crate.version}}}{{#if crate.repository}} ({{{crate.repository}}}){{/if}}
+{{/each}}
+
+{{{text}}}
+{{/each}}

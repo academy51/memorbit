@@ -4,12 +4,29 @@ build-backend = "maturin"
 
 [project]
 name = "memorbit"
-version = "0.0.1"
+dynamic = ["version"]
 description = "Pluggable long-term memory for AI agents and chat agents"
 readme = "README.md"
 license = "MIT"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "THIRD_PARTY_LICENSES.txt"]
 requires-python = ">=3.10"
+authors = [{ name = "memorbit contributors" }]
+keywords = ["ai", "agents", "chatbot", "llm", "memory", "postgres", "sqlite", "supabase"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Repository = "https://github.com/academy51/memorbit"
+Issues = "https://github.com/academy51/memorbit/issues"
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "psycopg[binary]>=3.2"]

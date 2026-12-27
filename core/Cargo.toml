@@ -1,6 +1,6 @@
 [package]
 name = "memorbit"
-version = "0.0.1"
+version.workspace = true
 edition = "2024"
 description = "Pluggable long-term memory for AI agents and chat agents"
 readme = "../README.md"
@@ -11,6 +11,8 @@ publish = false
 default = ["sqlite", "postgres"]
 sqlite = ["dep:rusqlite"]
 postgres = ["dep:postgres", "dep:r2d2_postgres", "dep:native-tls", "dep:postgres-native-tls"]
+# Build OpenSSL into the library instead of using the one on the system (Linux only).
+vendored-openssl = ["native-tls?/vendored"]
 
 [dev-dependencies]
 postgres = "0.19"
