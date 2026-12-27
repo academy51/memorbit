@@ -1,11 +1,13 @@
 import os
 import runpy
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import pytest
 
-from memorbit import InMemoryStore, PostgresStore, SQLiteStore
+from memorbit import InMemoryStore, MySQLStore, PostgresStore, SQLiteStore
 
 POSTGRES_URL = os.environ.get("MEMORBIT_TEST_POSTGRES")
 
@@ -25,7 +27,41 @@ def postgres_url():
         admin.execute(f"DROP SCHEMA {schema} CASCADE")
 
 
-@pytest.fixture(params=["in_memory", "sqlite", "postgres", "python"])
+def mysql_connect(url):
+    import pymysql
+
+    parts = urlsplit(url)
+    return pymysql.connect(
+        host=parts.hostname,
+        port=parts.port or 3306,
+        user=unquote(parts.username or ""),
+        password=unquote(parts.password or ""),
+        database=parts.path.lstrip("/"),
+        autocommit=True,
+    )
+
+
+@contextmanager
+def mysql_database(server):
+    """The URL of a throwaway database on the "mysql" or "mariadb" test server."""
+    variable = f"MEMORBIT_TEST_{server.upper()}"
+    url = os.environ.get(variable)
+    if not url:
+        pytest.skip(f"set {variable} to a connection URL to run this")
+    database = f"memorbit_test_{uuid.uuid4().hex}"
+    with mysql_connect(url) as admin:
+        admin.cursor().execute(f"CREATE DATABASE {database}")
+        yield urlsplit(url)._replace(path=f"/{database}").geturl()
+        admin.cursor().execute(f"DROP DATABASE {database}")
+
+
+@pytest.fixture(params=["mysql", "mariadb"])
+def mysql_url(request):
+    with mysql_database(request.param) as url:
+        yield url
+
+
+@pytest.fixture(params=["in_memory", "sqlite", "postgres", "mysql", "mariadb", "python"])
 def store(request, tmp_path):
     """Every test that uses this runs once per backend. Add new backends here."""
     if request.param == "in_memory":
@@ -35,7 +71,13 @@ def store(request, tmp_path):
     elif request.param == "python":
         example = Path(__file__).parent.parent / "examples" / "custom_store.py"
         store = runpy.run_path(str(example))["DictStore"]()
-    else:
+    elif request.param == "postgres":
         store = PostgresStore(request.getfixturevalue("postgres_url"))
+    else:
+        with mysql_database(request.param) as url:
+            store = MySQLStore(url)
+            yield store
+            store.close()
+        return
     yield store
     store.close()

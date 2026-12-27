@@ -49,6 +49,24 @@ class PostgresStore(Store):
         ssl_root_cert: str | PathLike[str] | None = None,
     ) -> Self: ...
 
+class MySQLStore(Store):
+    """Keeps memories in MySQL 8.0.17 or newer, or in MariaDB.
+
+    The url looks like mysql://user:password@host:3306/database. Ids can have up
+    to 255 characters. Pass create_table=False if the tables exist and the user
+    may not create tables. Pass ssl_root_cert, a PEM file, to check the server's
+    certificate.
+    """
+
+    def __new__(
+        cls,
+        url: str,
+        *,
+        max_connections: int = 10,
+        create_table: bool = True,
+        ssl_root_cert: str | PathLike[str] | None = None,
+    ) -> Self: ...
+
 class Memory:
     """Long-term memory for agents, scoped by user and, optionally, by agent.
 

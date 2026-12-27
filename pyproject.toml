@@ -11,7 +11,7 @@ license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_LICENSES.txt"]
 requires-python = ">=3.10"
 authors = [{ name = "memorbit contributors" }]
-keywords = ["ai", "agents", "chatbot", "llm", "memory", "postgres", "sqlite", "supabase"]
+keywords = ["ai", "agents", "chatbot", "llm", "memory", "mysql", "postgres", "sqlite", "supabase"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -29,7 +29,7 @@ Repository = "https://github.com/academy51/memorbit"
 Issues = "https://github.com/academy51/memorbit/issues"
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "psycopg[binary]>=3.2"]
+dev = ["pytest>=8", "psycopg[binary]>=3.2", "pymysql[rsa]>=1.1"]
 
 [tool.maturin]
 manifest-path = "python/Cargo.toml"

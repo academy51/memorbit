@@ -3,8 +3,11 @@
 
 use std::sync::Arc;
 
-use memorbit::stores::{InMemoryStore, PostgresOptions, PostgresStore, SqliteStore};
+use memorbit::stores::{
+    InMemoryStore, MySqlOptions, MySqlStore, PostgresOptions, PostgresStore, SqliteStore,
+};
 use memorbit::{Error, Memory, Metadata, Record, Scope, Store};
+use mysql::prelude::Queryable;
 
 /// Keeps whatever a backend needs alive, and cleans it up afterwards.
 struct Backend {
@@ -34,15 +37,19 @@ fn sqlite() -> Option<Backend> {
     Some(Backend { store: Arc::new(store), _cleanup: Some(Box::new(folder)) })
 }
 
+fn unique_name() -> String {
+    let nanos = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let thread = format!("{:?}", std::thread::current().id()).replace(['(', ')'], "");
+    format!("memorbit_test_{nanos}_{thread}").to_lowercase()
+}
+
 /// Runs in its own schema, or not at all without MEMORBIT_TEST_POSTGRES.
 fn postgres_server() -> Option<Backend> {
     let Ok(url) = std::env::var("MEMORBIT_TEST_POSTGRES") else {
         eprintln!("SKIPPED: set MEMORBIT_TEST_POSTGRES to a connection URL to run this");
         return None;
     };
-    let nanos = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
-    let thread = format!("{:?}", std::thread::current().id()).replace(['(', ')'], "");
-    let schema = format!("memorbit_test_{nanos}_{thread}").to_lowercase();
+    let schema = unique_name();
     postgres::Client::connect(&url, postgres::NoTls)
         .unwrap()
         .batch_execute(&format!("CREATE SCHEMA {schema}"))
@@ -52,6 +59,45 @@ fn postgres_server() -> Option<Backend> {
     let scoped = format!("{url}{separator}options=-c%20search_path%3D{schema}");
     let store = PostgresStore::connect(&scoped, PostgresOptions::default()).unwrap();
     Some(Backend { store: Arc::new(store), _cleanup: Some(Box::new(cleanup)) })
+}
+
+struct DropDatabase {
+    url: String,
+    database: String,
+}
+
+impl Drop for DropDatabase {
+    fn drop(&mut self) {
+        let mut admin = mysql::Conn::new(self.url.as_str()).unwrap();
+        admin.query_drop(format!("DROP DATABASE {}", self.database)).unwrap();
+    }
+}
+
+/// Runs in its own database, or not at all without the variable.
+fn mysql_compatible(variable: &str) -> Option<Backend> {
+    let Ok(url) = std::env::var(variable) else {
+        eprintln!("SKIPPED: set {variable} to a connection URL to run this");
+        return None;
+    };
+    let database = unique_name();
+    mysql::Conn::new(url.as_str())
+        .unwrap()
+        .query_drop(format!("CREATE DATABASE {database}"))
+        .unwrap();
+    // The last part of the path is the database to use.
+    let (server, _) = url.rsplit_once('/').unwrap();
+    let scoped = format!("{server}/{database}");
+    let cleanup = DropDatabase { url, database };
+    let store = MySqlStore::connect(&scoped, MySqlOptions::default()).unwrap();
+    Some(Backend { store: Arc::new(store), _cleanup: Some(Box::new(cleanup)) })
+}
+
+fn mysql_server() -> Option<Backend> {
+    mysql_compatible("MEMORBIT_TEST_MYSQL")
+}
+
+fn mariadb_server() -> Option<Backend> {
+    mysql_compatible("MEMORBIT_TEST_MARIADB")
 }
 
 macro_rules! backends {
@@ -67,9 +113,10 @@ macro_rules! backends {
     };
 }
 
-backends!(in_memory, sqlite, postgres_server; {
+backends!(in_memory, sqlite, postgres_server, mysql_server, mariadb_server; {
     records_round_trip,
     scopes_are_enforced,
+    ids_are_compared_exactly,
     update_changes_only_what_is_given,
     update_keeps_history,
     one_embedding_model_per_store,
@@ -108,6 +155,24 @@ fn scopes_are_enforced(store: Arc<dyn Store>) {
 
     let shared = memory.add("shared", &Scope::user("u1"), Metadata::new()).unwrap();
     assert_eq!(memory.get(&shared.id, &owner).unwrap(), Some(shared));
+}
+
+fn ids_are_compared_exactly(store: Arc<dyn Store>) {
+    let memory = Memory::new(store);
+    let owner = Scope::agent("José", "Support");
+    memory.add("secret", &owner, Metadata::new()).unwrap();
+    for user in ["josé", "Jose", "José ", "Jose\u{301}", "JOSÉ"] {
+        assert!(
+            memory.recent(&Scope::agent(user, "Support"), None).unwrap().is_empty(),
+            "{user:?}"
+        );
+        assert_eq!(memory.forget_user(user).unwrap(), 0, "{user:?}");
+    }
+    for agent in ["support", "Support ", "Süpport"] {
+        assert!(memory.recent(&Scope::agent("José", agent), None).unwrap().is_empty(), "{agent:?}");
+        assert_eq!(memory.forget_agent("José", agent).unwrap(), 0, "{agent:?}");
+    }
+    assert_eq!(memory.recent(&owner, None).unwrap().len(), 1);
 }
 
 fn update_changes_only_what_is_given(store: Arc<dyn Store>) {

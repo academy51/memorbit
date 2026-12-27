@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use ::memorbit as core;
-use core::stores::{PostgresOptions, SqliteStore};
+use core::stores::{MySqlOptions, PostgresOptions, SqliteStore};
 use core::{BoxError, Changes, EmbeddingModel, Error, Metadata, Scope, Store};
 use pyo3::exceptions::{PyException, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::intern;
@@ -138,6 +138,27 @@ impl PostgresStore {
         let options = PostgresOptions { max_connections, create_table, ssl_root_cert };
         let store =
             py.detach(|| core::stores::PostgresStore::connect(url, options)).map_err(to_py_err)?;
+        Ok(PyClassInitializer::from(PyStore(Handle::new(store))).add_subclass(Self))
+    }
+}
+
+#[pyclass(frozen, extends = PyStore, module = "memorbit")]
+struct MySQLStore;
+
+#[pymethods]
+impl MySQLStore {
+    #[new]
+    #[pyo3(signature = (url, *, max_connections=10, create_table=true, ssl_root_cert=None))]
+    fn new(
+        py: Python<'_>,
+        url: &str,
+        max_connections: u32,
+        create_table: bool,
+        ssl_root_cert: Option<PathBuf>,
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let options = MySqlOptions { max_connections, create_table, ssl_root_cert };
+        let store =
+            py.detach(|| core::stores::MySqlStore::connect(url, options)).map_err(to_py_err)?;
         Ok(PyClassInitializer::from(PyStore(Handle::new(store))).add_subclass(Self))
     }
 }
@@ -395,6 +416,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<InMemoryStore>()?;
     module.add_class::<SQLiteStore>()?;
     module.add_class::<PostgresStore>()?;
+    module.add_class::<MySQLStore>()?;
     module.add_class::<custom::PyChanges>()?;
     module.add_function(wrap_pyfunction!(custom::rank_records, module)?)?;
     module.add_function(wrap_pyfunction!(custom::revise, module)?)?;

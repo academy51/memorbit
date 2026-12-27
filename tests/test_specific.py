@@ -2,13 +2,16 @@
 
 import runpy
 import sqlite3
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
+from conftest import mysql_connect
 
-from memorbit import Memory, PostgresStore, SearchResult, SQLiteStore, StorageError
+from memorbit import Memory, MySQLStore, PostgresStore, SearchResult, SQLiteStore, StorageError
 
 ROOT = Path(__file__).parent.parent
 
@@ -26,6 +29,75 @@ def test_postgres_survives_reopening(postgres_url):
         memory.add("persisted", user_id="u1")
     with Memory(PostgresStore(postgres_url, create_table=False)) as memory:
         assert [r.text for r in memory.recent(user_id="u1")] == ["persisted"]
+
+
+def test_mysql_survives_reopening(mysql_url):
+    with Memory(MySQLStore(mysql_url)) as memory:
+        memory.add("persisted", user_id="u1")
+    with Memory(MySQLStore(mysql_url, create_table=False)) as memory:
+        assert [r.text for r in memory.recent(user_id="u1")] == ["persisted"]
+
+
+def test_mysql_stores_can_start_together(mysql_url):
+    with ThreadPoolExecutor(8) as pool:
+        for store in pool.map(lambda _: MySQLStore(mysql_url), range(8)):
+            store.close()
+
+
+def test_mysql_refuses_ids_it_would_have_to_cut(mysql_url):
+    longest = "é" * 255
+    with Memory(MySQLStore(mysql_url)) as memory:
+        memory.add("fits", user_id=longest, agent_id=longest)
+        assert len(memory.recent(user_id=longest, agent_id=longest)) == 1
+        with pytest.raises(ValueError, match="user_id must not be longer than 255"):
+            memory.add("x", user_id=longest + "x")
+        with pytest.raises(ValueError, match="agent_id must not be longer than 255"):
+            memory.add("x", user_id="u1", agent_id=longest + "x")
+        assert memory.recent(user_id=longest + "x") == []
+
+
+def test_mysql_keeps_text_longer_than_a_text_column(mysql_url):
+    text = "long " * 50_000
+    with Memory(MySQLStore(mysql_url)) as memory:
+        added = memory.add(text, user_id="u1", metadata={"copy": text})
+        assert memory.get(added.id, user_id="u1") == added
+
+
+def test_mysql_tries_again_after_a_deadlock(mysql_url):
+    with (
+        ThreadPoolExecutor(1) as pool,
+        Memory(MySQLStore(mysql_url)) as memory,
+        mysql_connect(mysql_url) as db,
+        db.cursor() as other,
+    ):
+        # In this order by time and by id, so the server deletes the first one first
+        # whichever index it uses.
+        first = memory.add("first", user_id="u1")
+        second = memory.add("second", user_id="u1")
+        while second.id < first.id:
+            memory.forget(second.id, user_id="u1")
+            second = memory.add("second", user_id="u1")
+
+        lock = "UPDATE memorbit_records SET version = version + 1 WHERE id = %s"
+        other.execute("CREATE TABLE filler (id INTEGER) ENGINE = InnoDB")
+        db.begin()
+        # The server undoes the smaller transaction, so make this the larger one.
+        other.executemany("INSERT INTO filler VALUES (%s)", [(i,) for i in range(100)])
+        other.execute(lock, (second.id,))
+        forgotten = pool.submit(memory.forget_user, user_id="u1")
+        time.sleep(0.5)  # It has deleted the first memory and waits for the second.
+        other.execute(lock, (first.id,))
+        db.commit()
+        assert forgotten.result() == 2
+
+
+def test_mysql_connection_failures_say_why(mysql_url):
+    parts = urlsplit(mysql_url)
+    wrong = parts._replace(netloc=f"{parts.username}:wrong@{parts.hostname}:{parts.port or 3306}")
+    with pytest.raises(StorageError, match="Access denied"):
+        MySQLStore(wrong.geturl())
+    with pytest.raises(ValueError, match="max_connections"):
+        MySQLStore(mysql_url, max_connections=0)
 
 
 def test_supabase_public_role_cannot_read_memories(postgres_url):
@@ -110,19 +182,26 @@ def test_sqlite_forgetting_leaves_no_old_versions_behind(tmp_path):
         assert db.execute(COUNT_ROWS).fetchone() == (1, 1)
 
 
+def forget_during_updates(memory):
+    """Leaves nothing behind for u1, even when updates and a forget overlap."""
+    for _ in range(20):
+        added = memory.add("start", user_id="u1")
+        with ThreadPoolExecutor(8) as pool:
+            work = [
+                pool.submit(memory.update, added.id, user_id="u1", text=f"t{i}") for i in range(12)
+            ]
+            work.append(pool.submit(memory.forget_user, user_id="u1"))
+        for done in work:
+            done.result()
+        memory.forget_user(user_id="u1")
+
+
 def test_postgres_forgetting_leaves_no_old_versions_behind(postgres_url):
     import psycopg
 
     with Memory(PostgresStore(postgres_url)) as memory:
         forget_everything(memory)
-        # Also when updates and a forget run at the same time.
-        for _ in range(20):
-            added = memory.add("start", user_id="u1")
-            with ThreadPoolExecutor(8) as pool:
-                for i in range(12):
-                    pool.submit(memory.update, added.id, user_id="u1", text=f"t{i}")
-                pool.submit(memory.forget_user, user_id="u1")
-            memory.forget_user(user_id="u1")
+        forget_during_updates(memory)
     with psycopg.connect(postgres_url) as db:
         assert db.execute(COUNT_ROWS).fetchone() == (1, 1)
 
@@ -169,3 +248,12 @@ def test_other_objects_are_not_stores():
 
 def example_store():
     return runpy.run_path(str(ROOT / "examples" / "custom_store.py"))["DictStore"]
+
+
+def test_mysql_forgetting_leaves_no_old_versions_behind(mysql_url):
+    with Memory(MySQLStore(mysql_url)) as memory:
+        forget_everything(memory)
+        forget_during_updates(memory)
+    with mysql_connect(mysql_url) as db, db.cursor() as cursor:
+        cursor.execute(COUNT_ROWS)
+        assert cursor.fetchone() == (1, 1)

@@ -48,11 +48,11 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: cargo test --locked -p memorbit
-      - run: pip install pytest "psycopg[binary]" .
+      - run: pip install pytest "psycopg[binary]" "pymysql[rsa]" .
       - run: python -m pytest -rs
 
-  # Linux also runs a Postgres server, so all three kinds of storage are tested.
-  test-postgres:
+  # Linux also runs the database servers, so every kind of storage is tested.
+  test-servers:
     strategy:
       fail-fast: false
       matrix:
@@ -67,8 +67,26 @@ jobs:
         ports: ["5432:5432"]
         options: >-
           --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: mysql
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -pmysql" --health-interval 5s
+          --health-timeout 5s --health-retries 20
+      mariadb:
+        image: mariadb:11.8
+        env:
+          MARIADB_ROOT_PASSWORD: mariadb
+        ports: ["3307:3306"]
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 5s
+          --health-timeout 5s --health-retries 20
     env:
       MEMORBIT_TEST_POSTGRES: postgresql://postgres:postgres@localhost:5432/postgres
+      MEMORBIT_TEST_MYSQL: mysql://root:mysql@127.0.0.1:3306/mysql
+      MEMORBIT_TEST_MARIADB: mysql://root:mariadb@127.0.0.1:3307/mysql
     steps:
       - uses: actions/checkout@v7
         with:
@@ -80,5 +98,5 @@ jobs:
       # Supabase has these roles for visitors and signed-in users.
       - run: psql "$MEMORBIT_TEST_POSTGRES" -c "CREATE ROLE anon NOLOGIN" -c "CREATE ROLE authenticated NOLOGIN"
       - run: cargo test --locked -p memorbit
-      - run: pip install pytest "psycopg[binary]" .
+      - run: pip install pytest "psycopg[binary]" "pymysql[rsa]" .
       - run: python -m pytest -rs

@@ -1,7 +1,8 @@
 # memorbit
 
 Long-term memory for AI agents and chat agents. A Rust core with Python
-bindings. Start in memory, then move to SQLite or Postgres by changing one line.
+bindings. Start in memory, then move to SQLite, Postgres or MySQL by changing one
+line.
 
 > Early version. The API and the database tables may change between releases, and
 > there is no automatic upgrade yet, so do not keep your only copy of important
@@ -127,6 +128,7 @@ versions keep their own message, and forgetting a memory deletes it.
 | In memory | `InMemoryStore()` | tests and short-lived agents |
 | SQLite | `SQLiteStore("memory.db")` | local apps on one machine |
 | Postgres | `PostgresStore("postgresql://...")` | servers and several processes |
+| MySQL, MariaDB | `MySQLStore("mysql://user:password@host:3306/database")` | servers and several processes |
 
 **Supabase** is Postgres, so pass the connection string from your project's
 Connect dialog to `PostgresStore`.
@@ -144,6 +146,21 @@ To let signed-in users read and search their own memories from your app, add the
 
 This was tested on Postgres 16 set up like Supabase, and not yet on a real
 Supabase project or through a pooler.
+
+**MySQL** needs version 8.0.17 or newer. **MariaDB** uses the same `MySQLStore`
+and a URL that also starts with `mysql://`.
+
+- The database in the URL must exist. The store creates its tables in it.
+- `user_id` and `agent_id` can have up to 255 characters. Longer ones raise an
+  error and are never cut short.
+- Ids are compared exactly. MySQL's usual text rules would treat "sam" and "Sam"
+  as the same user, so the tables use a stricter one. Keep it if you create the
+  tables yourself.
+- Connections are encrypted when the server offers it. To also check the server's
+  identity, pass `ssl_root_cert`.
+
+This was tested on MySQL 8.0 and 9.7 and MariaDB 10.11, and not yet on a hosted
+service such as Amazon RDS or PlanetScale.
 
 ### Your own database
 
@@ -190,16 +207,18 @@ let found = memory.search("Any peanuts in this?", &sam, 5)?;
 
 ```sh
 python -m venv .venv && . .venv/bin/activate
-pip install maturin pytest 'psycopg[binary]'
+pip install maturin pytest 'psycopg[binary]' 'pymysql[rsa]'
 maturin develop && pytest   # every backend, from Python
 cargo test -p memorbit     # every backend, from Rust
 ```
 
-Postgres tests do not run unless you point them at a server. They create and
-drop their own schema:
+Tests for a database server do not run unless you point them at one. They create
+and drop their own schema or database, so the user must be allowed to do that:
 
 ```sh
 export MEMORBIT_TEST_POSTGRES=postgresql://user:password@localhost/dbname
+export MEMORBIT_TEST_MYSQL=mysql://user:password@127.0.0.1:3306/mysql
+export MEMORBIT_TEST_MARIADB=mysql://user:password@127.0.0.1:3307/mysql
 ```
 
 ## Releasing
