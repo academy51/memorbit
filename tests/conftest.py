@@ -7,7 +7,7 @@ from urllib.parse import unquote, urlsplit
 
 import pytest
 
-from memorbit import InMemoryStore, MySQLStore, PostgresStore, SQLiteStore
+from memorbit import InMemoryStore, MySQLStore, PostgresStore, RedisStore, SQLiteStore
 
 POSTGRES_URL = os.environ.get("MEMORBIT_TEST_POSTGRES")
 
@@ -61,7 +61,22 @@ def mysql_url(request):
         yield url
 
 
-@pytest.fixture(params=["in_memory", "sqlite", "postgres", "mysql", "mariadb", "python"])
+@pytest.fixture
+def redis_keys():
+    """A server's URL, a client, and a key prefix that is cleaned up afterwards."""
+    url = os.environ.get("MEMORBIT_TEST_REDIS")
+    if not url:
+        pytest.skip("set MEMORBIT_TEST_REDIS to a connection URL to run this")
+    import redis
+
+    prefix = f"memorbit_test_{uuid.uuid4().hex}"
+    with redis.Redis.from_url(url) as client:
+        yield url, client, prefix
+        for key in client.scan_iter(f"{{{prefix}}}:*"):
+            client.delete(key)
+
+
+@pytest.fixture(params=["in_memory", "sqlite", "postgres", "mysql", "mariadb", "redis", "python"])
 def store(request, tmp_path):
     """Every test that uses this runs once per backend. Add new backends here."""
     if request.param == "in_memory":
@@ -73,6 +88,9 @@ def store(request, tmp_path):
         store = runpy.run_path(str(example))["DictStore"]()
     elif request.param == "postgres":
         store = PostgresStore(request.getfixturevalue("postgres_url"))
+    elif request.param == "redis":
+        url, _, prefix = request.getfixturevalue("redis_keys")
+        store = RedisStore(url, key_prefix=prefix)
     else:
         with mysql_database(request.param) as url:
             store = MySQLStore(url)

@@ -67,6 +67,27 @@ class MySQLStore(Store):
         ssl_root_cert: str | PathLike[str] | None = None,
     ) -> Self: ...
 
+class RedisStore(Store):
+    """Keeps memories in Redis or Valkey.
+
+    The url looks like redis://:password@host:6379/0, or rediss:// to encrypt the
+    connection and check the server. Pass ssl_root_cert, a PEM file, to trust
+    your own certificate authority. Give each store on one server its own
+    key_prefix.
+
+    Redis works in memory. Whether memories survive a restart depends on the
+    server's persistence settings.
+    """
+
+    def __new__(
+        cls,
+        url: str,
+        *,
+        max_connections: int = 10,
+        key_prefix: str = "memorbit",
+        ssl_root_cert: str | PathLike[str] | None = None,
+    ) -> Self: ...
+
 class Memory:
     """Long-term memory for agents, scoped by user and, optionally, by agent.
 

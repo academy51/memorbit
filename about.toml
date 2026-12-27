@@ -1,7 +1,7 @@
 # Settings for cargo-about, which writes THIRD_PARTY_LICENSES.txt.
 # In order of preference. Apache-2.0 first, because its text is complete even for
 # a crate that ships no licence file.
-accepted = ["Apache-2.0", "MIT", "Apache-2.0 WITH LLVM-exception", "BSL-1.0", "Unicode-3.0", "Unlicense", "Zlib"]
+accepted = ["Apache-2.0", "MIT", "BSD-3-Clause", "Apache-2.0 WITH LLVM-exception", "BSL-1.0", "Unicode-3.0", "Unlicense", "Zlib"]
 targets = [
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",

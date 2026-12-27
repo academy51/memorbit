@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use memorbit::stores::{
-    InMemoryStore, MySqlOptions, MySqlStore, PostgresOptions, PostgresStore, SqliteStore,
+    InMemoryStore, MySqlOptions, MySqlStore, PostgresOptions, PostgresStore, RedisOptions,
+    RedisStore, SqliteStore,
 };
 use memorbit::{Error, Memory, Metadata, Record, Scope, Store};
 use mysql::prelude::Queryable;
@@ -100,6 +101,35 @@ fn mariadb_server() -> Option<Backend> {
     mysql_compatible("MEMORBIT_TEST_MARIADB")
 }
 
+struct DropKeys {
+    url: String,
+    prefix: String,
+}
+
+impl Drop for DropKeys {
+    fn drop(&mut self) {
+        let mut admin = redis::Client::open(self.url.as_str()).unwrap().get_connection().unwrap();
+        let pattern = format!("{{{}}}:*", self.prefix);
+        let keys: Vec<String> = redis::cmd("KEYS").arg(pattern).query(&mut admin).unwrap();
+        if !keys.is_empty() {
+            redis::cmd("DEL").arg(keys).exec(&mut admin).unwrap();
+        }
+    }
+}
+
+/// Runs under its own key prefix, or not at all without MEMORBIT_TEST_REDIS.
+fn redis_server() -> Option<Backend> {
+    let Ok(url) = std::env::var("MEMORBIT_TEST_REDIS") else {
+        eprintln!("SKIPPED: set MEMORBIT_TEST_REDIS to a connection URL to run this");
+        return None;
+    };
+    let key_prefix = unique_name();
+    let cleanup = DropKeys { url: url.clone(), prefix: key_prefix.clone() };
+    let options = RedisOptions { key_prefix, ..RedisOptions::default() };
+    let store = RedisStore::connect(&url, options).unwrap();
+    Some(Backend { store: Arc::new(store), _cleanup: Some(Box::new(cleanup)) })
+}
+
 macro_rules! backends {
     ($($backend:ident),*; $tests:tt) => { $(backends!(@one $backend $tests);)* };
     (@one $backend:ident { $($test:ident),* $(,)? }) => {
@@ -113,7 +143,7 @@ macro_rules! backends {
     };
 }
 
-backends!(in_memory, sqlite, postgres_server, mysql_server, mariadb_server; {
+backends!(in_memory, sqlite, postgres_server, mysql_server, mariadb_server, redis_server; {
     records_round_trip,
     scopes_are_enforced,
     ids_are_compared_exactly,

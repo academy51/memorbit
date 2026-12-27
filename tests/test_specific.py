@@ -11,7 +11,15 @@ from urllib.parse import urlsplit
 import pytest
 from conftest import mysql_connect
 
-from memorbit import Memory, MySQLStore, PostgresStore, SearchResult, SQLiteStore, StorageError
+from memorbit import (
+    Memory,
+    MySQLStore,
+    PostgresStore,
+    RedisStore,
+    SearchResult,
+    SQLiteStore,
+    StorageError,
+)
 
 ROOT = Path(__file__).parent.parent
 
@@ -257,3 +265,59 @@ def test_mysql_forgetting_leaves_no_old_versions_behind(mysql_url):
     with mysql_connect(mysql_url) as db, db.cursor() as cursor:
         cursor.execute(COUNT_ROWS)
         assert cursor.fetchone() == (1, 1)
+
+
+def test_redis_forgetting_leaves_no_keys_behind(redis_keys):
+    url, client, prefix = redis_keys
+    with Memory(RedisStore(url, key_prefix=prefix)) as memory:
+        forget_everything(memory)
+        forget_during_updates(memory)
+    store = f"{{{prefix}}}:"
+    kept = store + "user:u2:"
+    assert set(client.scan_iter(f"{store}*")) == {
+        key.encode() for key in (kept + "records", kept + "index", kept + "history", store + "ids")
+    }
+    assert client.hlen(kept + "records") == client.hlen(kept + "history") == 1
+    assert client.scard(store + "ids") == 1
+
+
+def test_redis_user_ids_cannot_reach_other_keys(redis_keys):
+    url, _, prefix = redis_keys
+    users = ["a", "a}", "{a}", "a:records", "a}:records", "a:user:a", "*"]
+    with Memory(RedisStore(url, key_prefix=prefix)) as memory:
+        for user in users:
+            memory.add(user, user_id=user)
+        for user in users:
+            assert [r.text for r in memory.recent(user_id=user)] == [user]
+            assert memory.forget_user(user_id=user) == 1
+
+
+def test_redis_prefixes_keep_stores_apart(redis_keys):
+    url, _, prefix = redis_keys
+    one = Memory(RedisStore(url, key_prefix=f"{prefix}:1"), embedder=lambda text: [1.0])
+    two = Memory(RedisStore(url, key_prefix=f"{prefix}:2"), embedder=lambda text: [1.0, 2.0])
+    with one, two:
+        one.add("x", user_id="u1")
+        two.add("y", user_id="u1")
+        assert [r.text for r in one.recent(user_id="u1")] == ["x"]
+
+
+def test_redis_returns_more_records_than_one_batch(redis_keys):
+    url, _, prefix = redis_keys
+    with Memory(RedisStore(url, key_prefix=prefix)) as memory:
+        for i in range(450):
+            memory.add(f"m{i}", user_id="u1", agent_id="a1" if i % 2 else None)
+        assert [r.text for r in memory.recent(user_id="u1", agent_id="a1")] == [
+            f"m{i}" for i in reversed(range(450))
+        ]
+        assert [r.text for r in memory.recent(user_id="u1", limit=2)] == ["m448", "m446"]
+
+
+def test_redis_connection_failures_say_why(redis_keys, tmp_path):
+    url, _, _ = redis_keys
+    with pytest.raises(ValueError, match="max_connections"):
+        RedisStore(url, max_connections=0)
+    with pytest.raises(ValueError, match="rediss://"):
+        RedisStore("redis://localhost", ssl_root_cert=tmp_path / "ca.pem")
+    with pytest.raises(StorageError, match="refused"):
+        RedisStore("redis://127.0.0.1:1")
