@@ -1,15 +1,28 @@
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use chrono::{DateTime, Utc};
 
+use crate::learn::{self, Decision};
 use crate::stores::InMemoryStore;
 use crate::{
-    BoxError, Changes, EmbeddingModel, Error, Metadata, NewText, Record, Result, Scope,
-    SearchResult, Store,
+    BoxError, Changes, EmbeddingModel, Error, Learned, Merged, Message, Metadata, NewText, Record,
+    Result, Scope, SearchResult, SkipReason, Store,
 };
 
 /// Turns text into a vector, usually by calling an embedding model.
 pub type Embedder = Box<dyn Fn(&str) -> Result<Vec<f32>, BoxError> + Send + Sync>;
+
+/// Sends a prompt to a language model and returns its answer. Any model will do.
+pub type Model = Box<dyn Fn(&str) -> Result<String, BoxError> + Send + Sync>;
+
+// How many memories the model compares new facts with: the best matches for each
+// fact, plus the newest, because "Moved to Paris" shares no word with "Lives in
+// London". Starting values, not tuned against a benchmark.
+const MATCHES_PER_FACT: usize = 5;
+const NEWEST: usize = 20;
+/// How many memories the model looks through at once for duplicates.
+const MERGE_BATCH: usize = 200;
 
 /// Long-term memory for agents, scoped by user and, optionally, by agent.
 ///
@@ -18,6 +31,7 @@ pub struct Memory {
     store: Arc<dyn Store>,
     embedder: Option<Embedder>,
     embedding_model: Option<String>,
+    model: Option<Model>,
     /// The vector size that the store accepted, once it has.
     dimensions: OnceLock<u32>,
     keep_sources: bool,
@@ -29,6 +43,7 @@ impl Memory {
             store,
             embedder: None,
             embedding_model: None,
+            model: None,
             dimensions: OnceLock::new(),
             keep_sources: false,
         }
@@ -48,6 +63,13 @@ impl Memory {
     /// refuses another. Without a name, only the vector size is checked.
     pub fn with_embedding_model(mut self, name: impl Into<String>) -> Self {
         self.embedding_model = Some(name.into());
+        self
+    }
+
+    /// Lets [`Memory::learn`] pick facts out of conversations. Nothing else uses it,
+    /// apart from [`Memory::merge_duplicates`] on request.
+    pub fn with_model(mut self, model: Model) -> Self {
+        self.model = Some(model);
         self
     }
 
@@ -72,7 +94,7 @@ impl Memory {
         scope: &Scope,
         metadata: Metadata,
     ) -> Result<Record> {
-        let id = uuid::Uuid::new_v4().simple().to_string();
+        let id = new_id();
         self.add_with_id(&id, text, source, scope, metadata)
     }
 
@@ -94,18 +116,28 @@ impl Memory {
             .to_string();
         let source = self.source(source)?;
         check("text", text)?;
-        let embedding = self.embed(text)?;
+        let new = NewText { text: text.to_owned(), source, embedding: self.embed(text)? };
+        self.insert(id, new, scope, metadata)
+    }
+
+    fn insert(
+        &self,
+        id: String,
+        new: NewText,
+        scope: &Scope,
+        metadata: Metadata,
+    ) -> Result<Record> {
         let now = now();
         let record = Record {
             id,
-            text: text.to_owned(),
-            source,
+            text: new.text,
+            source: new.source,
             user_id: scope.user_id.clone(),
             agent_id: scope.agent_id.clone(),
             created_at: now,
             updated_at: now,
             metadata,
-            embedding,
+            embedding: new.embedding,
             version: 1,
             valid_from: now,
             valid_to: None,
@@ -209,6 +241,202 @@ impl Memory {
         self.store.delete_all(user_id, None)
     }
 
+    /// Picks out what the user said about themselves and saves what is new.
+    ///
+    /// Asks the model once for facts, and once more to compare them with what is
+    /// already saved. A fact is saved only if the user's own words back it. One that
+    /// is already known is skipped, and one that makes a memory out of date updates
+    /// it and keeps the old text as history. Nothing is ever deleted.
+    ///
+    /// With an agent in the scope, new facts belong to that agent, and memories
+    /// shared by all the user's agents are read but not changed. `metadata` is for
+    /// new memories. `instructions` are added to the prompt that picks out facts.
+    ///
+    /// Nothing is saved until all the model's answers are in. If storage then fails
+    /// halfway, call it again: what was saved is already known.
+    pub fn learn(
+        &self,
+        messages: &[Message],
+        scope: &Scope,
+        metadata: &Metadata,
+        instructions: Option<&str>,
+    ) -> Result<Learned> {
+        check_scope(scope)?;
+        let mut learned = Learned::default();
+        let model = self.model("learn")?;
+        if !learn::user_spoke(messages) {
+            return Ok(learned);
+        }
+        let answer = ask(model, &learn::facts_prompt(messages, instructions, Utc::now()))?;
+        let (facts, skipped) = learn::read_facts(&answer, messages)?;
+        learned.skipped = skipped;
+        if facts.is_empty() {
+            return Ok(learned);
+        }
+
+        let mut known = self.store.recent(scope, Some(NEWEST))?;
+        let mut candidates = Vec::new();
+        for fact in facts {
+            let embedding = self.embed(&fact.text)?;
+            let found =
+                self.store.search(scope, &fact.text, embedding.as_deref(), MATCHES_PER_FACT)?;
+            for SearchResult { record, .. } in found {
+                if known.iter().all(|other| other.id != record.id) {
+                    known.push(record);
+                }
+            }
+            candidates.push((fact, embedding));
+        }
+        candidates.retain(|(fact, _)| {
+            let is_new = known.iter().all(|memory| !learn::same_text(&memory.text, &fact.text));
+            if !is_new {
+                learned.skip(&fact.text, SkipReason::AlreadyKnown);
+            }
+            is_new
+        });
+        let decisions = if known.is_empty() || candidates.is_empty() {
+            candidates.iter().map(|_| Some(Decision::New)).collect()
+        } else {
+            let facts: Vec<_> = candidates.iter().map(|(fact, _)| fact).collect();
+            let answer = ask(model, &learn::compare_prompt(&facts, &known))?;
+            learn::read_decisions(&answer, facts.len(), known.len())?
+        };
+
+        let mut replaced = HashSet::new();
+        for ((fact, embedding), decision) in candidates.into_iter().zip(decisions) {
+            let old = match decision {
+                None => {
+                    learned.skip(&fact.text, SkipReason::Unclear);
+                    continue;
+                }
+                Some(Decision::Same) => {
+                    learned.skip(&fact.text, SkipReason::AlreadyKnown);
+                    continue;
+                }
+                Some(Decision::New) => None,
+                // What one agent learned must not reach the others through a shared
+                // memory. A second fact that replaces the same memory is new.
+                Some(Decision::Replaces(index)) => Some(&known[index])
+                    .filter(|old| old.agent_id == scope.agent_id && replaced.insert(index)),
+            };
+            let source = self.source(Some(&fact.source))?;
+            let text = NewText { text: fact.text, source, embedding };
+            let updated = match old {
+                None => None,
+                Some(old) => {
+                    let text = Some(text.clone());
+                    let changes = Changes { updated_at: now(), text, metadata: None };
+                    self.store.update(&old.id, scope, &changes)?
+                }
+            };
+            match updated {
+                Some(record) => learned.updated.push(record),
+                // Also if someone forgot the old memory in the meantime.
+                None => {
+                    learned.added.push(self.insert(new_id(), text, scope, metadata.clone())?);
+                }
+            }
+        }
+        Ok(learned)
+    }
+
+    /// Turns memories that say the same thing into one, and returns what it did.
+    ///
+    /// It compares texts, ignoring case, spacing and a final full stop. With
+    /// `use_model` it also asks the model which memories mean the same in other
+    /// words. Their texts all stay in the history of the one that is kept.
+    ///
+    /// A memory stays if it has a history of its own, or metadata that the kept one
+    /// lacks. With an agent in the scope, only that agent's own memories are merged.
+    pub fn merge_duplicates(&self, scope: &Scope, use_model: bool) -> Result<Vec<Merged>> {
+        check_scope(scope)?;
+        let model = if use_model { Some(self.model("use_model")?) } else { None };
+        let mut memories = self.store.recent(scope, None)?;
+        memories.retain(|memory| memory.agent_id == scope.agent_id);
+        memories.reverse(); // Oldest first.
+
+        let mut same: HashMap<String, Vec<Record>> = HashMap::new();
+        let mut order = Vec::new();
+        for memory in memories {
+            let key = learn::text_key(&memory.text);
+            let group = same.entry(key.clone()).or_default();
+            if group.is_empty() {
+                order.push(key);
+            }
+            group.push(memory);
+        }
+        let mut merged = Vec::new();
+        let mut left = Vec::new();
+        for mut group in order.into_iter().filter_map(|key| same.remove(&key)) {
+            // Keep the one with the most to lose, or else the oldest.
+            group.sort_by_key(|memory| (memory.version == 1, memory.metadata.is_empty()));
+            left.extend(self.merge(group, scope, &mut merged)?);
+        }
+        let Some(model) = model else { return Ok(merged) };
+
+        left.sort_by_key(|memory| memory.valid_from);
+        for batch in left.chunks(MERGE_BATCH).filter(|batch| batch.len() > 1) {
+            let answer = ask(model, &learn::duplicates_prompt(batch))?;
+            for mut group in learn::read_groups(&answer, batch.len())? {
+                // Oldest first, so that the newest wording ends up as the current one.
+                group.sort_unstable();
+                let group = group.into_iter().map(|index| batch[index].clone()).collect();
+                self.merge(group, scope, &mut merged)?;
+            }
+        }
+        Ok(merged)
+    }
+
+    /// Merges what it can into the first of the group, and returns what is left.
+    fn merge(
+        &self,
+        group: Vec<Record>,
+        scope: &Scope,
+        merged: &mut Vec<Merged>,
+    ) -> Result<Vec<Record>> {
+        let mut group = group.into_iter();
+        let Some(mut kept) = group.next() else { return Ok(Vec::new()) };
+        let (mut removed, mut left) = (Vec::new(), Vec::new());
+        for memory in group {
+            let nothing_to_lose = memory.version == 1
+                && (memory.metadata.is_empty() || memory.metadata == kept.metadata);
+            // Someone may have changed or forgotten either one since they were read.
+            let unchanged = |memory: &Record| -> Result<bool> {
+                Ok(self.store.get(&memory.id, scope)?.as_ref() == Some(memory))
+            };
+            if !nothing_to_lose || !unchanged(&memory)? || !unchanged(&kept)? {
+                left.push(memory);
+                continue;
+            }
+            if !learn::same_text(&kept.text, &memory.text) {
+                let text = Some(NewText {
+                    text: memory.text.clone(),
+                    source: memory.source.clone(),
+                    embedding: memory.embedding.clone(),
+                });
+                let changes = Changes { updated_at: now(), text, metadata: None };
+                let Some(updated) = self.store.update(&kept.id, scope, &changes)? else {
+                    left.push(memory);
+                    continue;
+                };
+                kept = updated;
+            }
+            self.store.delete(&memory.id, scope)?;
+            removed.push(memory);
+        }
+        if !removed.is_empty() {
+            merged.push(Merged { kept: kept.clone(), removed });
+        }
+        left.push(kept);
+        Ok(left)
+    }
+
+    fn model(&self, needed_by: &str) -> Result<&Model> {
+        self.model.as_ref().ok_or_else(|| {
+            Error::Invalid(format!("{needed_by} needs a language model, and this memory has none"))
+        })
+    }
+
     fn embed(&self, text: &str) -> Result<Option<Vec<f32>>> {
         let Some(embedder) = &self.embedder else { return Ok(None) };
         let vector = embedder(text).map_err(Error::Embedder)?;
@@ -247,6 +475,14 @@ impl Memory {
         source.map_or(Ok(()), |source| check("source", source))?;
         Ok(source.filter(|_| self.keep_sources).map(str::to_owned))
     }
+}
+
+fn ask(model: &Model, prompt: &str) -> Result<String> {
+    model(prompt).map_err(Error::Model)
+}
+
+fn new_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
 }
 
 /// The time in microseconds, which is what databases keep. Never the same twice

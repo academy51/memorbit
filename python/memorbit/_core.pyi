@@ -5,7 +5,7 @@ from typing import Any
 from typing_extensions import Self
 
 from ._custom import CustomStore
-from ._models import Record, Revision, SearchResult
+from ._models import Learned, Merged, Record, Revision, SearchResult
 
 class Changes:
     """What an update changes. Pass it to Record.revise."""
@@ -14,6 +14,9 @@ def rank_records(
     records: Iterable[Record], query: str, embedding: list[float] | None, limit: int
 ) -> list[SearchResult]: ...
 def revise(record: Record, changes: Changes) -> Revision: ...
+
+class ModelError(Exception):
+    """The language model's answer cannot be used. Nothing was saved."""
 
 class StorageError(Exception):
     """The database failed."""
@@ -114,6 +117,9 @@ class Memory:
     function from text to a vector, to search by meaning as well as by keyword.
     Name its model with embedding_model, so that the store refuses another one.
 
+    model is any function that sends a prompt to a language model and returns its
+    answer as text. Only learn uses it, and merge_duplicates if you ask it to.
+
     keep_sources keeps the original messages passed as source. It is off by
     default, because messages can hold more personal data than facts do.
     """
@@ -124,6 +130,7 @@ class Memory:
         *,
         embedder: Callable[[str], Iterable[float]] | None = None,
         embedding_model: str | None = None,
+        model: Callable[[str], str] | None = None,
         keep_sources: bool = False,
     ) -> Self: ...
     def add(
@@ -143,6 +150,47 @@ class Memory:
         Leave out id to get a random one. Your own id must be a UUID that is new to
         the whole store, not only to this user, or this raises an error. The record
         holds it without hyphens.
+        """
+
+    def learn(
+        self,
+        messages: str | Iterable[Mapping[str, Any]],
+        *,
+        user_id: str,
+        agent_id: str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+        instructions: str | None = None,
+    ) -> Learned:
+        """Pick out what the user said about themselves and save what is new.
+
+        messages is a string from the user, or messages with a role and content, as
+        chat APIs have them. Only those with the role "user" count as said by the
+        user. The others help the model understand them.
+
+        The model is asked once for facts, and once more to compare them with what
+        is saved. A fact is saved only if the user's own words back it. One that is
+        known is skipped. One that makes a memory out of date updates that memory,
+        and the old text stays in its history. Nothing is deleted.
+
+        With an agent_id, new facts belong to that agent, and memories shared by all
+        the user's agents are read but not changed. metadata is for new memories.
+        instructions are added to the prompt, such as "Only save food preferences".
+
+        If this raises before storage is reached, nothing was saved. It is safe to
+        call it again, because facts that were saved are then known.
+        """
+
+    def merge_duplicates(
+        self, *, user_id: str, agent_id: str | None = None, use_model: bool = False
+    ) -> list[Merged]:
+        """Turn memories that say the same thing into one, and return what was done.
+
+        It compares texts, ignoring case, spacing and a final full stop. With
+        use_model it also asks the model which memories mean the same in other
+        words. Their texts stay in the history of the memory that is kept.
+
+        A memory stays if it has a history of its own, or metadata that the kept one
+        lacks. With an agent_id, only that agent's own memories are merged.
         """
 
     def search(

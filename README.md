@@ -103,6 +103,72 @@ def reply(self, text):
 Run it, say "My dog is called Rex", quit, run it again and ask "What is my dog called?".
 <!-- --8<-- [end:chat-agent] -->
 
+## Learn from conversations
+
+<!-- --8<-- [start:learning] -->
+`add` saves exactly what you give it. `learn` reads a conversation and works out what
+is worth keeping. It needs a language model, which you pass as a function from a prompt
+to the model's answer, so any provider or a local model will do:
+
+```python
+def ask(prompt: str) -> str:
+    return client.responses.create(model="...", input=prompt).output_text  # OpenAI, for example
+
+memory = Memory(store, model=ask)
+memory.add("Works at Acme", user_id="sam")
+
+learned = memory.learn(
+    [
+        {"role": "assistant", "content": "How was your week?"},
+        {"role": "user", "content": "Great, I left Acme and joined Globex!"},
+    ],
+    user_id="sam",
+)
+learned.updated  # "Works at Globex". The history still has "Works at Acme"
+learned.added    # new memories
+learned.skipped  # what was not saved, and why
+```
+
+Memory libraries tend to fill up with junk and stale facts, so the model only proposes,
+and memorbit checks before it saves:
+
+- **The user must have said it.** The model has to quote the words behind each fact, and
+  they must be in a message with the role `user`. That keeps out inventions, the
+  assistant's own claims and old memories in the system prompt. Code blocks, quoted
+  lines and longer texts in quotation marks don't count, because people paste them.
+- **Known facts are skipped**, also when they are worded differently.
+- **Outdated facts are updated**, with the old text kept as history. `learn` never
+  deletes anything.
+- **Passwords, keys and card numbers are skipped** when they are easy to recognise.
+- **Agents keep to themselves.** With an `agent_id`, `learn` reads the memories shared by
+  all the user's agents but doesn't change them.
+
+If the model fails or its answer makes no sense, `learn` raises an error and saves
+nothing. Each call asks the model once, or twice if there are memories to compare with,
+so call it after a conversation or every few messages, away from the reply that the user
+is waiting for. Pass each message once. To steer it, add
+`instructions="Only save food preferences."`.
+
+The quote shows that the user said those words, not that the model understood them. Text
+pasted without quotation marks looks like the user's own, so leave out documents and web
+pages. Try your own model on your own conversations first: a small local one (Qwen3 4B)
+got most of our 19 examples right, but missed some facts.
+
+### Merge duplicates
+
+Memories saved with `add` can repeat each other. This turns equal ones into one:
+
+```python
+for merged in memory.merge_duplicates(user_id="sam"):
+    print(merged.kept.text, len(merged.removed))
+```
+
+It ignores case, spacing and a final full stop, and needs no model. With
+`use_model=True` it also asks the model which memories say the same in other words, and
+keeps every wording in the history. A memory with a history or metadata of its own is
+left alone if merging would lose it.
+<!-- --8<-- [end:learning] -->
+
 ## Use it from async code
 
 <!-- --8<-- [start:async] -->
@@ -120,7 +186,7 @@ async def recall(text: str, user_id: str) -> list[str]:
 ```
 
 - Create it once, when your app starts. Opening a database store blocks.
-- `embed` may be a normal or an async function.
+- `embed` may be a normal or an async function, and so may the `model` for `learn`.
 - The work runs on up to 16 threads. Change that with `max_threads`.
 - Cancelling a call stops the wait, but the change may still be saved.
 <!-- --8<-- [end:async] -->
@@ -496,9 +562,9 @@ let found = memory.search("Any peanuts in this?", &sam, 5)?;
 - Word search has no stemming ("dogs" does not match "dog"), ignores common
   English words, and does not split Chinese, Japanese or Thai into words.
 - The balance between word and meaning scores is a starting guess, not tuned.
-- Memories are saved as given. Nothing extracts facts, merges duplicates or
-  expires old memories. You decide when a new fact replaces an old one, by
-  calling `update`.
+- `learn` depends on your model, and was tried with only one, on a few short
+  conversations. Its check for secrets knows English words and common key formats.
+- Old memories do not expire.
 - You can read one memory's history, but not search as of a past date.
 - `AsyncMemory` runs the blocking calls on threads. Rust has only blocking calls.
 <!-- --8<-- [end:limits] -->

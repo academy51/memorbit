@@ -14,6 +14,8 @@ Nothing has been released on PyPI yet. The code on `main` has:
 - Original messages kept next to a memory, off by default.
 - Storage in memory, SQLite, Postgres, MySQL or MariaDB, Redis or MongoDB, or in a
   database you connect in Python.
+- Learning from conversations with any language model: `learn` checks each fact against
+  the user's own words before saving it, and `merge_duplicates` cleans up repeats.
 - `AsyncMemory`, with the same methods for async code.
 - Connections to LangChain, LangGraph, A2A, Strands, Google ADK, LlamaIndex, Microsoft
   Agent Framework and CrewAI, and plain tools for others.

@@ -8,6 +8,9 @@ pub enum Error {
     Invalid(String),
     #[error("embedder failed: {}", chain(.0))]
     Embedder(BoxError),
+    /// The model failed, or gave an answer that cannot be used. Nothing was saved.
+    #[error("model failed: {}", chain(.0))]
+    Model(BoxError),
     #[error("storage failed: {}", chain(.0))]
     Storage(BoxError),
 }

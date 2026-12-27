@@ -8,7 +8,8 @@ use memorbit::stores::{
     PostgresStore, RedisOptions, RedisStore, SqliteStore,
 };
 use memorbit::{
-    Changes, Error, Memory, Metadata, NewText, Record, Scope, SearchResult, Store, rank_records,
+    Changes, Error, Memory, Message, Metadata, NewText, Record, Scope, SearchResult, SkipReason,
+    Store, rank_records,
 };
 use mysql::prelude::Queryable;
 
@@ -183,6 +184,7 @@ backends!(in_memory, sqlite, postgres_server, mysql_server, mariadb_server, redi
     search_equals_ranking_every_record,
     search_by_meaning_finds_a_small_user_in_a_crowd,
     forgetting_in_bulk,
+    learning_checks_before_saving,
 });
 
 fn metadata(json: &str) -> Metadata {
@@ -427,6 +429,31 @@ fn forgetting_in_bulk(store: Arc<dyn Store>) {
     assert_eq!(memory.recent(&Scope::agent("u1", "a2"), None).unwrap().len(), 2);
     assert_eq!(memory.forget_user("u1").unwrap(), 2);
     assert_eq!(memory.recent(&Scope::user("u2"), None).unwrap().len(), 1);
+}
+
+fn learning_checks_before_saving(store: Arc<dyn Store>) {
+    let memory = Memory::new(store).with_model(Box::new(|prompt| {
+        let answer = if prompt.contains("Memories:") {
+            r#"{"decisions": [{"fact": 1, "decision": "replaces", "memory": 1}]}"#
+        } else {
+            r#"{"facts": [{"text": "Works at Globex", "quote": "joined Globex"},
+                          {"text": "Prefers Vim", "quote": "prefers Vim"}]}"#
+        };
+        Ok(answer.to_owned())
+    }));
+    let scope = Scope::user("u1");
+    let job = memory.add("Works at Acme", &scope, Metadata::new()).unwrap();
+    let said =
+        [Message::new("assistant", "He prefers Vim"), Message::new("user", "I joined Globex")];
+    let learned = memory.learn(&said, &scope, &Metadata::new(), None).unwrap();
+    assert!(learned.added.is_empty());
+    assert_eq!((&learned.updated[0].id, learned.updated[0].version), (&job.id, 2));
+    assert_eq!(learned.skipped[0].reason, SkipReason::NotSaidByUser);
+
+    let again = memory.add("works at globex", &scope, Metadata::new()).unwrap();
+    let merged = memory.merge_duplicates(&scope, false).unwrap();
+    assert_eq!((&merged[0].kept.id, &merged[0].removed[0].id), (&job.id, &again.id));
+    assert_eq!(memory.recent(&scope, None).unwrap(), learned.updated);
 }
 
 #[test]

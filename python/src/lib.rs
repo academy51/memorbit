@@ -5,7 +5,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use ::memorbit as core;
 use core::stores::{MongoOptions, MySqlOptions, PostgresOptions, RedisOptions, SqliteStore};
-use core::{BoxError, Changes, EmbeddingModel, Error, Metadata, Scope, Store};
+use core::{BoxError, Changes, EmbeddingModel, Error, Message, Metadata, Scope, Store};
 use pyo3::exceptions::{PyException, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::intern;
 use pyo3::prelude::*;
@@ -17,6 +17,7 @@ mod custom;
 use custom::PythonStore;
 
 pyo3::create_exception!(memorbit, StorageError, PyException, "The database failed.");
+pyo3::create_exception!(memorbit, ModelError, PyException, "The model's answer cannot be used.");
 
 /// A store that Python can close while other objects still refer to it.
 #[derive(Clone)]
@@ -218,11 +219,12 @@ struct Memory {
 #[allow(clippy::too_many_arguments)] // They are keyword arguments in Python.
 impl Memory {
     #[new]
-    #[pyo3(signature = (store=None, *, embedder=None, embedding_model=None, keep_sources=false))]
+    #[pyo3(signature = (store=None, *, embedder=None, embedding_model=None, model=None, keep_sources=false))]
     fn new(
         store: Option<Bound<'_, PyAny>>,
         embedder: Option<Py<PyAny>>,
         embedding_model: Option<String>,
+        model: Option<Py<PyAny>>,
         keep_sources: bool,
     ) -> PyResult<Self> {
         let mut custom = None;
@@ -244,6 +246,11 @@ impl Memory {
         if let Some(embedder) = embedder {
             inner = inner.with_embedder(Box::new(move |text| {
                 Python::attach(|py| embed(py, &embedder, text)).map_err(BoxError::from)
+            }));
+        }
+        if let Some(model) = model {
+            inner = inner.with_model(Box::new(move |prompt| {
+                Python::attach(|py| ask(py, &model, prompt)).map_err(BoxError::from)
             }));
         }
         Ok(Self { inner, store, custom })
@@ -269,6 +276,50 @@ impl Memory {
             })
             .map_err(to_py_err)?;
         to_record(py, record)
+    }
+
+    #[pyo3(signature = (messages, *, user_id, agent_id=None, metadata=None, instructions=None))]
+    fn learn<'py>(
+        &self,
+        py: Python<'py>,
+        messages: &Bound<'py, PyAny>,
+        user_id: String,
+        agent_id: Option<String>,
+        metadata: Option<Bound<'py, PyAny>>,
+        instructions: Option<&str>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let scope = Scope { user_id, agent_id };
+        let metadata = metadata.map(to_metadata).transpose()?.unwrap_or_default();
+        let messages = to_messages(messages)?;
+        let learned = py
+            .detach(|| self.inner.learn(&messages, &scope, &metadata, instructions))
+            .map_err(to_py_err)?;
+        let class = model(py, &SKIPPED, "Skipped")?;
+        let skipped = learned
+            .skipped
+            .into_iter()
+            .map(|fact| class.call1((fact.text, fact.reason.as_str())))
+            .collect::<PyResult<Vec<_>>>()?;
+        let (added, updated) = (to_records(py, learned.added)?, to_records(py, learned.updated)?);
+        model(py, &LEARNED, "Learned")?.call1((added, updated, skipped))
+    }
+
+    #[pyo3(signature = (*, user_id, agent_id=None, use_model=false))]
+    fn merge_duplicates<'py>(
+        &self,
+        py: Python<'py>,
+        user_id: String,
+        agent_id: Option<String>,
+        use_model: bool,
+    ) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        let scope = Scope { user_id, agent_id };
+        let merged =
+            py.detach(|| self.inner.merge_duplicates(&scope, use_model)).map_err(to_py_err)?;
+        let class = model(py, &MERGED, "Merged")?;
+        merged
+            .into_iter()
+            .map(|one| class.call1((to_record(py, one.kept)?, to_records(py, one.removed)?)))
+            .collect()
     }
 
     #[pyo3(signature = (query, *, user_id, agent_id=None, limit=5))]
@@ -314,7 +365,7 @@ impl Memory {
         let scope = Scope { user_id, agent_id };
         let limit = limit.map(to_limit);
         let records = py.detach(|| self.inner.recent(&scope, limit)).map_err(to_py_err)?;
-        records.into_iter().map(|record| to_record(py, record)).collect()
+        to_records(py, records)
     }
 
     #[pyo3(signature = (id, *, user_id, agent_id=None))]
@@ -327,7 +378,7 @@ impl Memory {
     ) -> PyResult<Vec<Bound<'py, PyAny>>> {
         let scope = Scope { user_id, agent_id };
         let versions = py.detach(|| self.inner.history(id, &scope)).map_err(to_py_err)?;
-        versions.into_iter().map(|record| to_record(py, record)).collect()
+        to_records(py, versions)
     }
 
     #[pyo3(signature = (id, *, user_id, agent_id=None, text=None, metadata=None, source=None))]
@@ -395,6 +446,49 @@ fn embed(py: Python<'_>, embedder: &Py<PyAny>, text: &str) -> PyResult<Vec<f32>>
     embedder.bind(py).call1((text,))?.try_iter()?.map(|value| value?.extract()).collect()
 }
 
+fn ask(py: Python<'_>, model: &Py<PyAny>, prompt: &str) -> PyResult<String> {
+    let answer = model.bind(py).call1((prompt,))?;
+    answer.extract().map_err(|_| {
+        let found = answer.get_type();
+        PyTypeError::new_err(format!("model must return its answer as a string, not {found}"))
+    })
+}
+
+/// Takes one string from the user, or messages as chat APIs have them.
+fn to_messages(messages: &Bound<'_, PyAny>) -> PyResult<Vec<Message>> {
+    if let Ok(text) = messages.extract::<String>() {
+        return Ok(vec![Message::new("user", text)]);
+    }
+    messages
+        .try_iter()?
+        .map(|message| {
+            let message = message?;
+            let role: String = message.get_item("role")?.extract()?;
+            Ok(Message::new(role, to_text(&message.get_item("content")?)?))
+        })
+        .collect()
+}
+
+/// Content is a string, or a list of parts such as text, images and tool calls.
+fn to_text(content: &Bound<'_, PyAny>) -> PyResult<String> {
+    if content.is_none() {
+        return Ok(String::new());
+    }
+    if let Ok(text) = content.extract() {
+        return Ok(text);
+    }
+    let mut texts: Vec<String> = Vec::new();
+    for part in content.try_iter()? {
+        let part = part?;
+        if let Ok(text) = part.extract() {
+            texts.push(text);
+        } else if let Ok(text) = part.get_item("text") {
+            texts.push(text.extract()?);
+        }
+    }
+    Ok(texts.join("\n"))
+}
+
 /// Zero is what the core rejects, so negative limits get the same error.
 fn to_limit(limit: i64) -> usize {
     usize::try_from(limit).unwrap_or(0)
@@ -413,6 +507,9 @@ fn to_metadata(metadata: Bound<'_, PyAny>) -> PyResult<Metadata> {
 
 static RECORD: PyOnceLock<Py<PyType>> = PyOnceLock::new();
 static SEARCH_RESULT: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+static LEARNED: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+static SKIPPED: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+static MERGED: PyOnceLock<Py<PyType>> = PyOnceLock::new();
 
 fn model<'py>(
     py: Python<'py>,
@@ -420,6 +517,10 @@ fn model<'py>(
     name: &str,
 ) -> PyResult<&'py Bound<'py, PyType>> {
     cell.import(py, "memorbit._models", name)
+}
+
+fn to_records(py: Python<'_>, records: Vec<core::Record>) -> PyResult<Vec<Bound<'_, PyAny>>> {
+    records.into_iter().map(|record| to_record(py, record)).collect()
 }
 
 fn to_record(py: Python<'_>, record: core::Record) -> PyResult<Bound<'_, PyAny>> {
@@ -449,7 +550,12 @@ fn to_py_err(error: Error) -> PyErr {
             Ok(error) => *error,
             Err(error) => PyTypeError::new_err(error.to_string()),
         },
-        // So does a store written in Python.
+        // So is the model.
+        Error::Model(error) => match error.downcast::<PyErr>() {
+            Ok(error) => *error,
+            Err(error) => ModelError::new_err(Error::Model(error).to_string()),
+        },
+        // A store written in Python raises its own exceptions too.
         Error::Storage(error) => match error.downcast::<PyErr>() {
             Ok(error) => *error,
             Err(error) => StorageError::new_err(Error::Storage(error).to_string()),
@@ -470,5 +576,6 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<custom::PyChanges>()?;
     module.add_function(wrap_pyfunction!(custom::rank_records, module)?)?;
     module.add_function(wrap_pyfunction!(custom::revise, module)?)?;
+    module.add("ModelError", module.py().get_type::<ModelError>())?;
     module.add("StorageError", module.py().get_type::<StorageError>())
 }

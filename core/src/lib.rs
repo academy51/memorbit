@@ -12,13 +12,15 @@
 //! ```
 
 mod error;
+mod learn;
 mod memory;
 mod ranking;
 mod store;
 pub mod stores;
 
 pub use error::{BoxError, Error, Result};
-pub use memory::{Embedder, Memory};
+pub use learn::{Learned, Merged, Message, SkipReason, Skipped};
+pub use memory::{Embedder, Memory, Model};
 pub use ranking::rank_records;
 pub use store::{
     Changes, EmbeddingModel, Metadata, NewText, Record, Revision, Scope, SearchResult, Store,

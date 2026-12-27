@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from ._core import Changes
@@ -43,6 +43,37 @@ class Record:
 class SearchResult:
     record: Record
     score: float
+
+
+@dataclass(frozen=True)
+class Skipped:
+    """A fact that the model proposed and that was not saved.
+
+    already_known: a memory already says this.
+    not_said_by_user: the quote that should back it is not in the user's messages.
+    secret: it looks like a password, a key or a card number.
+    unclear: the model's answer about this fact made no sense.
+    """
+
+    text: str
+    reason: Literal["already_known", "not_said_by_user", "secret", "unclear"]
+
+
+@dataclass(frozen=True)
+class Learned:
+    """What Memory.learn did. The old text of updated memories is in their history."""
+
+    added: list[Record]
+    updated: list[Record]
+    skipped: list[Skipped]
+
+
+@dataclass(frozen=True)
+class Merged:
+    """Several memories that became one. removed holds the others as they were."""
+
+    kept: Record
+    removed: list[Record]
 
 
 @dataclass(frozen=True)

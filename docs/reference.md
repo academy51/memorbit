@@ -8,6 +8,9 @@
 
 ::: memorbit.Record
 ::: memorbit.SearchResult
+::: memorbit.Learned
+::: memorbit.Skipped
+::: memorbit.Merged
 
 ## Storage
 
@@ -29,3 +32,4 @@
 ## Errors
 
 ::: memorbit.StorageError
+::: memorbit.ModelError

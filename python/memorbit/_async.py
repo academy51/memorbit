@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar, cast
 
 from ._core import Memory, Store
 from ._custom import CustomStore
-from ._models import Record, SearchResult
+from ._models import Learned, Merged, Record, SearchResult
 
 if TYPE_CHECKING:  # Not a dependency, and typing has no Self before Python 3.11.
     from typing_extensions import Self
@@ -25,8 +25,8 @@ class AsyncMemory:
     """Memory for async code. It has the same methods, and each one is awaited.
 
     The work runs on threads of its own, so the event loop stays free. The
-    embedder may be a normal or an async function. An async one runs on the
-    caller's event loop, so it can share an HTTP client with the rest of the app.
+    embedder and the model may be normal or async functions. Async ones run on the
+    caller's event loop, so they can share an HTTP client with the rest of the app.
 
     Cancelling a call stops the wait, but a change that has started may still be
     saved. At most max_threads calls run at once, and the others wait their turn.
@@ -38,6 +38,7 @@ class AsyncMemory:
         *,
         embedder: Callable[[str], Iterable[float] | Awaitable[Iterable[float]]] | None = None,
         embedding_model: str | None = None,
+        model: Callable[[str], str | Awaitable[str]] | None = None,
         keep_sources: bool = False,
         max_threads: int = 16,
     ) -> None:
@@ -45,6 +46,7 @@ class AsyncMemory:
             store,
             embedder=_blocking(embedder) if embedder else None,
             embedding_model=embedding_model,
+            model=_blocking(model) if model else None,
             keep_sources=keep_sources,
         )
         # Not asyncio's shared threads: an async embedder may need one of those,
@@ -77,6 +79,36 @@ class AsyncMemory:
             metadata=metadata,
             source=source,
             id=id,
+        )
+
+    async def learn(
+        self,
+        messages: str | Iterable[Mapping[str, Any]],
+        *,
+        user_id: str,
+        agent_id: str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+        instructions: str | None = None,
+    ) -> Learned:
+        """See Memory.learn."""
+        return await self._run(
+            self._memory.learn,
+            messages,
+            user_id=user_id,
+            agent_id=agent_id,
+            metadata=metadata,
+            instructions=instructions,
+        )
+
+    async def merge_duplicates(
+        self, *, user_id: str, agent_id: str | None = None, use_model: bool = False
+    ) -> list[Merged]:
+        """See Memory.merge_duplicates."""
+        return await self._run(
+            self._memory.merge_duplicates,
+            user_id=user_id,
+            agent_id=agent_id,
+            use_model=use_model,
         )
 
     async def search(

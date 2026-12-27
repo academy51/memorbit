@@ -3,6 +3,7 @@ from ._core import (
     Changes,
     InMemoryStore,
     Memory,
+    ModelError,
     MongoDBStore,
     MySQLStore,
     PostgresStore,
@@ -12,7 +13,16 @@ from ._core import (
     Store,
 )
 from ._custom import CustomStore
-from ._models import EmbeddingModel, Record, Revision, Scope, SearchResult
+from ._models import (
+    EmbeddingModel,
+    Learned,
+    Merged,
+    Record,
+    Revision,
+    Scope,
+    SearchResult,
+    Skipped,
+)
 
 __all__ = [
     "AsyncMemory",
@@ -20,7 +30,10 @@ __all__ = [
     "CustomStore",
     "EmbeddingModel",
     "InMemoryStore",
+    "Learned",
     "Memory",
+    "Merged",
+    "ModelError",
     "MongoDBStore",
     "MySQLStore",
     "PostgresStore",
@@ -30,6 +43,7 @@ __all__ = [
     "SQLiteStore",
     "Scope",
     "SearchResult",
+    "Skipped",
     "StorageError",
     "Store",
 ]
