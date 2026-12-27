@@ -15,7 +15,9 @@ Nothing has been released on PyPI yet. The code on `main` has:
 - Storage in memory, SQLite, Postgres, MySQL or MariaDB, Redis or MongoDB, or in a
   database you connect in Python.
 - `AsyncMemory`, with the same methods for async code.
-- Tools for LangChain, LangGraph, A2A and other agent frameworks.
+- Connections to LangChain, LangGraph, A2A, Strands, Google ADK, LlamaIndex, Microsoft
+  Agent Framework and CrewAI, and plain tools for others.
+- `memorbit-mcp`, a memory for Claude Code, Cursor and other coding agents.
 - Databases made by an older version upgrade themselves when opened.
 - A Supabase extension that lets signed-in users read, search and delete their own
   memories.

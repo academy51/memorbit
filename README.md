@@ -131,7 +131,8 @@ async def recall(text: str, user_id: str) -> list[str]:
 Installing memorbit alone brings in none of these. Add what you use:
 
 ```sh
-pip install "memorbit[langchain]"  # or [langgraph], or [a2a]
+pip install "memorbit[langchain]"
+# or langgraph, a2a, strands, google-adk, llama-index, agent-framework, crewai
 ```
 
 **LangChain.** The middleware puts matching memories in the system prompt before
@@ -176,6 +177,63 @@ It raises an error for callers without authentication. If one agent calls on beh
 of many people, pass `user_id=` to tell them apart.
 [examples/a2a_agent.py](https://github.com/academy51/memorbit/blob/main/examples/a2a_agent.py) is a complete server.
 
+**Strands.** The agent finds matching memories before each model call, and gets
+tools to save, correct and forget them.
+
+```python
+from strands import Agent
+from strands.memory import MemoryManager
+from memorbit.strands import MemorbitMemoryStore
+
+store = MemorbitMemoryStore(memory, user_id="sam")
+agent = Agent(model=model, memory_manager=MemoryManager(stores=[store]))
+```
+
+**Google ADK.** Pass the service to your `Runner` and give the agent ADK's
+`preload_memory` tool. ADK's `app_name` becomes the `agent_id`.
+
+```python
+from memorbit.google_adk import MemorbitMemoryService
+
+service = MemorbitMemoryService(memory)
+runner = Runner(agent=agent, app_name="app", session_service=sessions, memory_service=service)
+await service.add_session_to_memory(session)  # after a conversation
+```
+
+`add_session_to_memory` saves every message, as in ADK's own services. To save only
+chosen facts, use `add_memory`, or give the agent the tools under "Anything else".
+
+**LlamaIndex.** Add the block to a LlamaIndex `Memory`, and its tools to the agent.
+
+```python
+from llama_index.core.memory import Memory as ChatMemory
+from memorbit.llama_index import MemorbitMemoryBlock
+
+block = MemorbitMemoryBlock(memory, user_id="sam")
+agent = FunctionAgent(llm=llm, tools=block.tools())
+await agent.run(text, memory=ChatMemory.from_defaults(memory_blocks=[block]))
+```
+
+**Microsoft Agent Framework.** The provider recalls memories and adds the tools.
+
+```python
+from memorbit.agent_framework import MemorbitContextProvider
+
+provider = MemorbitContextProvider(memory, user_id=lambda session: session.state["user"])
+agent = Agent(client, context_providers=[provider])
+```
+
+**CrewAI.** CrewAI has a memory of its own that decides what to remember. This keeps
+its records in a memorbit store, one user at a time.
+
+```python
+from crewai import Memory as CrewMemory
+from memorbit.crewai import MemorbitStorage
+
+storage = MemorbitStorage(SQLiteStore("crew.db"), user_id="sam")
+crew = Crew(agents=agents, tasks=tasks, memory=CrewMemory(storage=storage))
+```
+
 **Anything else.** Most frameworks accept plain functions as tools:
 
 ```python
@@ -186,13 +244,16 @@ tools = [mine.save_memory, mine.search_memory, mine.forget_memory]
 remembered = mine.recall("What is my dog called?")  # add this to the system prompt
 ```
 
-OpenAI Agents SDK, Pydantic AI, Google ADK, LlamaIndex, CrewAI, Strands, Agno and
-Microsoft Agent Framework all turned these into tools correctly in December 2026.
-Some want them wrapped first, such as `function_tool(mine.save_memory)`.
+OpenAI Agents SDK, Pydantic AI and Agno, and the frameworks above, all turned these
+into tools correctly in December 2026. Some want them wrapped first, such as
+`function_tool(mine.save_memory)`.
+
+All of this was tested with scripted stand-ins for the model, not with a live one.
 <!-- --8<-- [end:frameworks] -->
 
 ## Use it with coding agents
 
+<!-- --8<-- [start:coding-agents] -->
 `memorbit-mcp` gives Claude Code, Cursor and other tools that support
 [MCP](https://modelcontextprotocol.io) a memory that lasts between sessions. It
 runs on your machine and keeps everything in `~/.memorbit/memory.db`. Install it
@@ -264,6 +325,7 @@ memories.
 Search here matches words, not meaning. To add an embedder, start the server from
 your own script: `create_server(memory, user_id="sam").run()`, with `create_server`
 from `memorbit.mcp`.
+<!-- --8<-- [end:coding-agents] -->
 
 ## Search by meaning
 
@@ -430,6 +492,7 @@ let found = memory.search("Any peanuts in this?", &sam, 5)?;
 python -m venv .venv && . .venv/bin/activate
 pip install maturin pytest 'psycopg[binary]' 'pymysql[rsa]' redis pymongo
 pip install langchain langgraph 'a2a-sdk[http-server]' mcp  # for the agent tests
+pip install strands-agents google-adk llama-index-core agent-framework-core crewai  # Python 3.11 to 3.13
 maturin develop && pytest   # every backend, from Python
 cargo test -p memorbit     # every backend, from Rust
 ```

@@ -29,6 +29,7 @@ nav:
   - Guides:
       - async.md
       - frameworks.md
+      - coding-agents.md
       - storage.md
       - supabase.md
       - search.md
