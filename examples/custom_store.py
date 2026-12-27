@@ -17,6 +17,8 @@ class DictStore(CustomStore):
 
     def insert(self, record: Record) -> None:
         with self.lock:
+            if record.id in self.versions:
+                raise ValueError("a memory with this id already exists")
             self.versions[record.id] = [record]
 
     def get(self, id: str, scope: Scope) -> Record | None:

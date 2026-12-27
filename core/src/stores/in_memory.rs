@@ -2,7 +2,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
-use crate::{Changes, EmbeddingModel, Record, Result, Scope, Store};
+use crate::{Changes, EmbeddingModel, Error, Record, Result, Scope, Store};
 
 /// Keeps memories in a map. They are gone when the process ends.
 #[derive(Default)]
@@ -26,7 +26,11 @@ impl InMemoryStore {
 impl Store for InMemoryStore {
     fn insert(&self, record: &Record) -> Result<()> {
         let entry = Entry { current: record.clone(), replaced: Vec::new() };
-        self.lock().insert(record.id.clone(), entry);
+        let mut entries = self.lock();
+        if entries.contains_key(&record.id) {
+            return Err(Error::storage("a memory with this id already exists"));
+        }
+        entries.insert(record.id.clone(), entry);
         Ok(())
     }
 

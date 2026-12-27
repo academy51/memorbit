@@ -128,10 +128,15 @@ class Memory:
         agent_id: str | None = None,
         metadata: Mapping[str, Any] | None = None,
         source: str | None = None,
+        id: str | None = None,
     ) -> Record:
         """Store a memory. Without agent_id, all of the user's agents share it.
 
         source is the original message. It is dropped unless keep_sources is on.
+
+        Leave out id to get a random one. Your own id must be a UUID that is new to
+        the whole store, not only to this user, or this raises an error. The record
+        holds it without hyphens.
         """
 
     def search(

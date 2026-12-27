@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from uuid import uuid4
 
 import pytest
 
@@ -282,3 +283,17 @@ def test_threads_can_share_one_memory(memory):
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(lambda i: memory.add(f"m{i}", user_id=f"u{i % 4}"), range(80)))
     assert [len(memory.recent(user_id=f"u{i}")) for i in range(4)] == [20] * 4
+
+
+def test_your_own_id_is_used_and_never_overwrites(memory):
+    id = uuid4()
+    added = memory.add("Likes tea", user_id="u1", id=str(id))
+    assert added.id == id.hex
+    for user_id in ("u1", "u2"):
+        with pytest.raises(Exception, match="(?i)exists|unique|duplicate") as error:
+            memory.add("Likes coffee", user_id=user_id, id=str(id))
+        assert "tea" not in str(error.value)
+    assert memory.get(id.hex, user_id="u1") == added
+    assert memory.recent(user_id="u2") == []
+    with pytest.raises(ValueError, match="UUID"):
+        memory.add("Likes coffee", user_id="u1", id="42")

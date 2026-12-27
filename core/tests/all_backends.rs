@@ -175,6 +175,7 @@ backends!(in_memory, sqlite, postgres_server, mysql_server, mariadb_server, redi
     update_changes_only_what_is_given,
     update_keeps_history,
     one_embedding_model_per_store,
+    your_own_id_never_overwrites,
     sources_are_kept_only_on_request,
     search_uses_words_and_meaning,
     forgetting_in_bulk,
@@ -282,6 +283,19 @@ fn one_embedding_model_per_store(store: Arc<dyn Store>) {
         assert!(matches!(other.search("x", &scope, 5), Err(Error::Invalid(_))));
     }
     assert_eq!(Memory::new(store.clone()).recent(&scope, None).unwrap().len(), 2);
+}
+
+fn your_own_id_never_overwrites(store: Arc<dyn Store>) {
+    let memory = Memory::new(store);
+    let add = |id: &str, user: &str| {
+        memory.add_with_id(id, "x", None, &Scope::user(user), Metadata::new())
+    };
+    let added = add("6f0c0f5e-3f0b-4a53-9d0c-5b1c5f0f7a55", "u1").unwrap();
+    assert_eq!(added.id, "6f0c0f5e3f0b4a539d0c5b1c5f0f7a55");
+    assert!(matches!(add(&added.id, "u1"), Err(Error::Storage(_))));
+    assert!(matches!(add(&added.id, "u2"), Err(Error::Storage(_))));
+    assert!(matches!(add("42", "u1"), Err(Error::Invalid(_))));
+    assert_eq!(memory.recent(&Scope::user("u1"), None).unwrap(), [added]);
 }
 
 fn sources_are_kept_only_on_request(store: Arc<dyn Store>) {

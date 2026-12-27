@@ -249,7 +249,7 @@ impl Memory {
         Ok(Self { inner, store, custom })
     }
 
-    #[pyo3(signature = (text, *, user_id, agent_id=None, metadata=None, source=None))]
+    #[pyo3(signature = (text, *, user_id, agent_id=None, metadata=None, source=None, id=None))]
     fn add<'py>(
         &self,
         py: Python<'py>,
@@ -258,11 +258,16 @@ impl Memory {
         agent_id: Option<String>,
         metadata: Option<Bound<'py, PyAny>>,
         source: Option<&str>,
+        id: Option<&str>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let scope = Scope { user_id, agent_id };
         let metadata = metadata.map(to_metadata).transpose()?.unwrap_or_default();
-        let record =
-            py.detach(|| self.inner.add_from(text, source, &scope, metadata)).map_err(to_py_err)?;
+        let record = py
+            .detach(|| match id {
+                Some(id) => self.inner.add_with_id(id, text, source, &scope, metadata),
+                None => self.inner.add_from(text, source, &scope, metadata),
+            })
+            .map_err(to_py_err)?;
         to_record(py, record)
     }
 

@@ -18,7 +18,8 @@ class CustomStore(ABC):
     """
 
     @abstractmethod
-    def insert(self, record: Record) -> None: ...
+    def insert(self, record: Record) -> None:
+        """Save a new record. Raise an error if the id is taken, whoever owns it."""
 
     @abstractmethod
     def get(self, id: str, scope: Scope) -> Record | None: ...

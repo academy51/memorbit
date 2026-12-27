@@ -122,6 +122,7 @@ pub struct SearchResult {
 /// query. A record outside the scope is treated like one that does not exist.
 /// Only `history` returns replaced versions; everything else sees current ones.
 pub trait Store: Send + Sync {
+    /// Saves a new record. Fails if the id is taken, whoever owns it.
     fn insert(&self, record: &Record) -> Result<()>;
 
     fn get(&self, id: &str, scope: &Scope) -> Result<Option<Record>>;

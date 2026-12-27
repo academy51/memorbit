@@ -72,13 +72,32 @@ impl Memory {
         scope: &Scope,
         metadata: Metadata,
     ) -> Result<Record> {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        self.add_with_id(&id, text, source, scope, metadata)
+    }
+
+    /// Like [`Memory::add_from`], with a UUID of your own as the id. Fails if
+    /// the store already has it, even for another user, so make it random or
+    /// derive it from the user. The record holds it without hyphens.
+    pub fn add_with_id(
+        &self,
+        id: &str,
+        text: &str,
+        source: Option<&str>,
+        scope: &Scope,
+        metadata: Metadata,
+    ) -> Result<Record> {
         check_scope(scope)?;
+        let id = uuid::Uuid::parse_str(id)
+            .map_err(|_| Error::Invalid("id must be a UUID".into()))?
+            .simple()
+            .to_string();
         let source = self.source(source)?;
         check("text", text)?;
         let embedding = self.embed(text)?;
         let now = now();
         let record = Record {
-            id: uuid::Uuid::new_v4().simple().to_string(),
+            id,
             text: text.to_owned(),
             source,
             user_id: scope.user_id.clone(),

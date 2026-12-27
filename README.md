@@ -93,6 +93,70 @@ def reply(self, text):
 
 Run it, say "My dog is called Rex", quit, run it again and ask "What is my dog called?".
 
+## Use it with agent frameworks
+
+Installing memorbit alone brings in none of these. Add what you use:
+
+```sh
+pip install "memorbit[langchain]"  # or [langgraph], or [a2a]
+```
+
+**LangChain.** The middleware puts matching memories in the system prompt before
+each run. It also gives the agent tools to save, search and forget memories.
+
+```python
+from langchain.agents import create_agent
+from memorbit.langchain import MemorbitMiddleware
+
+agent = create_agent(model, middleware=[MemorbitMiddleware(memory)], context_schema=Context)
+agent.invoke({"messages": [("user", "What is my dog called?")]}, context=Context(user_id="sam"))
+```
+
+`Context` is your own class with a `user_id`. If yours is named differently, pass
+`user_id=lambda context: context.account`. The model never sees or picks the user.
+
+**LangGraph.** `MemorbitStore` is a LangGraph store, for memory that lasts across
+threads. Keep using a LangGraph checkpointer for the conversation itself.
+
+```python
+from memorbit.langgraph import MemorbitStore
+
+graph = builder.compile(checkpointer=checkpointer, store=MemorbitStore(memory))
+```
+
+Namespaces must contain the user id, first by default: `("sam", "memories")`. For
+`("memories", "sam")` pass `user_at=1`. A call that names no user raises an error,
+so you cannot search or list across users. Items do not expire. An item with one
+text field is an ordinary memory, so `memory.search` finds it too.
+
+**A2A** connects agents and has no place to plug in a memory. An agent you serve
+over A2A can still remember its callers. Inside your `AgentExecutor`:
+
+```python
+from memorbit.a2a import memory_for
+
+tools = memory_for(context, memory)  # the caller your server authenticated
+remembered = tools.recall(context.get_user_input())
+```
+
+It raises an error for callers without authentication. If one agent calls on behalf
+of many people, pass `user_id=` to tell them apart.
+[examples/a2a_agent.py](https://github.com/academy51/memorbit/blob/main/examples/a2a_agent.py) is a complete server.
+
+**Anything else.** Most frameworks accept plain functions as tools:
+
+```python
+from memorbit.tools import MemoryTools
+
+mine = MemoryTools(memory, user_id="sam")
+tools = [mine.save_memory, mine.search_memory, mine.forget_memory]
+remembered = mine.recall("What is my dog called?")  # add this to the system prompt
+```
+
+OpenAI Agents SDK, Pydantic AI, Google ADK, LlamaIndex, CrewAI, Strands, Agno and
+Microsoft Agent Framework all turned these into tools correctly in December 2026.
+Some want them wrapped first, such as `function_tool(mine.save_memory)`.
+
 ## Search by meaning
 
 By default search matches words, so "dinner" does not find "loves sushi". Pass
@@ -234,6 +298,7 @@ let found = memory.search("Any peanuts in this?", &sam, 5)?;
 ```sh
 python -m venv .venv && . .venv/bin/activate
 pip install maturin pytest 'psycopg[binary]' 'pymysql[rsa]' redis pymongo
+pip install langchain langgraph 'a2a-sdk[http-server]'  # for the framework tests
 maturin develop && pytest   # every backend, from Python
 cargo test -p memorbit     # every backend, from Rust
 ```
