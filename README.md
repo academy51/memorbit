@@ -3,18 +3,26 @@
 Long-term memory for AI agents and chat agents. A Rust core with Python
 bindings. Start in memory, then move to SQLite or Postgres by changing one line.
 
-> Early version. The API may change, and it is not on PyPI or crates.io yet, so
-> install it from this folder.
+> Early version. The API and the database tables may change between releases, and
+> there is no automatic upgrade yet, so do not keep your only copy of important
+> data in it.
 
 ## Install
 
-From a copy of this folder, with Python 3.10 or newer and
-[Rust](https://rustup.rs). On Linux you also need a C compiler, `pkg-config` and
-the OpenSSL headers (`apt install build-essential pkg-config libssl-dev`).
+With Python 3.10 or newer:
 
 ```sh
-pip install .
+pip install memorbit
 ```
+
+There are ready-made packages for Linux (x86-64 and ARM, glibc 2.28 or newer),
+macOS (Intel and Apple silicon) and Windows (x86-64). Anywhere else, pip builds
+it from source, which needs [Rust](https://rustup.rs), a C compiler and, on
+Linux, `pkg-config` and the OpenSSL headers
+(`apt install build-essential pkg-config libssl-dev`). To build your own copy of
+the code, run `pip install .` in its folder.
+
+It is not on crates.io yet.
 
 ## Use it from Python
 
@@ -68,7 +76,7 @@ delete the history too. Database backups are yours to manage.
 
 ## A chat agent that remembers
 
-[examples/chat_agent.py](examples/chat_agent.py) runs without an API key. The heart of it:
+[examples/chat_agent.py](https://github.com/academy51/memorbit/blob/main/examples/chat_agent.py) runs without an API key. The heart of it:
 
 ```python
 def reply(self, text):
@@ -120,10 +128,10 @@ This was tested on plain Postgres 16 with an `anon` role added, and not yet on a
 real Supabase project or through a pooler.
 
 **Your own database:** implement the `Store` trait in Rust
-([core/src/store.rs](core/src/store.rs)). It has seven methods: `insert`, `get`,
+([core/src/store.rs](https://github.com/academy51/memorbit/blob/main/core/src/store.rs)). It has seven methods: `insert`, `get`,
 `recent`, `history`, `update`, `delete` and `delete_all`. Search works without extra code;
 override `search` to use a native index. Add your backend to
-[core/tests/all_backends.rs](core/tests/all_backends.rs) to check it. Backends
+[core/tests/all_backends.rs](https://github.com/academy51/memorbit/blob/main/core/tests/all_backends.rs) to check it. Backends
 written in Python are not supported yet.
 
 ## Use it from Rust
@@ -170,6 +178,19 @@ drop their own schema:
 export MEMORBIT_TEST_POSTGRES=postgresql://user:password@localhost/dbname
 ```
 
+## Releasing
+
+1. Change the version in `Cargo.toml`, run `cargo check` to update `Cargo.lock`,
+   and merge that to main.
+2. If the dependencies changed, install
+   [cargo-about](https://github.com/EmbarkStudios/cargo-about) and update their
+   licence texts:
+   `cargo about generate --locked --fail -m python/Cargo.toml --features vendored-openssl -c about.toml about.hbs -o THIRD_PARTY_LICENSES.txt`.
+   The release workflow fails if this file is out of date.
+3. Publish a GitHub release with a new tag, such as `v0.0.2` for version 0.0.2.
+4. `release.yml` builds and tests the packages, then uploads them to PyPI. A
+   version on PyPI can never be replaced, only followed by a new one.
+
 ## Licence
 
-[MIT](LICENSE). Free to use, change and share.
+[MIT](https://github.com/academy51/memorbit/blob/main/LICENSE). Free to use, change and share.
