@@ -1,12 +1,14 @@
 name: Release
 
 # Publishing a GitHub release builds the packages and uploads them to PyPI.
-# Pull requests that touch the packaging build and test them, and upload nothing.
+# Pushes to main and pull requests that touch the packaging build and test them,
+# and upload nothing.
 on:
   release:
     types: [published]
-  pull_request:
-    paths:
+  push:
+    branches: [main]
+    paths: &packaging
       - .github/workflows/release.yml
       - pyproject.toml
       - "**/Cargo.toml"
@@ -14,6 +16,8 @@ on:
       - about.toml
       - about.hbs
       - THIRD_PARTY_LICENSES.txt
+  pull_request:
+    paths: *packaging
 
 permissions:
   contents: read
