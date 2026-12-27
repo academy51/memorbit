@@ -36,6 +36,8 @@ impl Scope {
 pub struct Record {
     pub id: String,
     pub text: String,
+    /// The original message this memory came from, if the caller kept it.
+    pub source: Option<String>,
     pub user_id: String,
     pub agent_id: Option<String>,
     pub created_at: DateTime<Utc>,
@@ -65,6 +67,7 @@ impl Record {
                 // Never earlier than valid_from, even if the clock went back.
                 let now = changes.updated_at.max(self.valid_from);
                 current.text = new.text.clone();
+                current.source = new.source.clone();
                 current.version += 1;
                 current.valid_from = now;
                 replaced = Some(Self { valid_to: Some(now), ..self });
@@ -90,11 +93,21 @@ pub struct Changes {
     pub metadata: Option<Metadata>,
 }
 
-/// New text always replaces the embedding too, since the old one no longer fits.
+/// New text always replaces the embedding and the source too, since the old ones
+/// no longer fit.
 #[derive(Clone, Debug)]
 pub struct NewText {
     pub text: String,
+    pub source: Option<String>,
     pub embedding: Option<Vec<f32>>,
+}
+
+/// What made the embeddings in a store. Vectors from different models cannot be
+/// compared, so a store holds those of one model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmbeddingModel {
+    pub name: Option<String>,
+    pub dimensions: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -130,6 +143,10 @@ pub trait Store: Send + Sync {
     /// Deletes all of a user's records with all their versions, or only those
     /// owned by one agent. Returns the number of records, not versions.
     fn delete_all(&self, user_id: &str, agent_id: Option<&str>) -> Result<u64>;
+
+    /// Saves the embedding model if the store has none yet, and returns the saved
+    /// one. The caller compares the two.
+    fn register_embedding(&self, model: &EmbeddingModel) -> Result<EmbeddingModel>;
 
     /// Returns the best matches, highest score first.
     ///

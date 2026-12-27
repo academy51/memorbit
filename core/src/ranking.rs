@@ -102,7 +102,7 @@ fn bm25(query: &str, records: &[Record]) -> Vec<f64> {
 }
 
 fn cosine(a: &[f32], b: &[f32]) -> f64 {
-    // A different length means the memory was embedded by another model.
+    // Memory refuses to mix models, but a store may be filled in other ways.
     if a.len() != b.len() {
         return 0.0;
     }

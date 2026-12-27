@@ -8,61 +8,17 @@ use postgres::{Config, Row};
 use postgres_native_tls::MakeTlsConnector;
 use r2d2_postgres::{PostgresConnectionManager, r2d2};
 
-use super::{pack, unpack};
-use crate::{Changes, Error, Metadata, Record, Result, Revision, Scope, Store};
+use crate::{Changes, EmbeddingModel, Error, Metadata, Record, Result, Revision, Scope, Store};
 
-// Replaced versions live in their own table, so searches never read them, and
-// the foreign key deletes them together with their record.
-//
-// The lock stops processes that start together from racing to create the table.
-//
-// Supabase can serve tables over a public web API through its "anon" role. Row
-// level security with no policies keeps memories out of that API. The tables'
-// owner, which is the role this store connects as, is not affected.
-const SCHEMA: &str = "
-BEGIN;
-SELECT pg_advisory_xact_lock(hashtext('memorbit_records'));
-CREATE TABLE IF NOT EXISTS memorbit_records (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    agent_id TEXT,
-    text TEXT NOT NULL,
-    metadata JSON NOT NULL,
-    embedding BYTEA,
-    created_at TIMESTAMPTZ NOT NULL,
-    updated_at TIMESTAMPTZ NOT NULL,
-    version INTEGER NOT NULL,
-    valid_from TIMESTAMPTZ NOT NULL
-);
-CREATE INDEX IF NOT EXISTS memorbit_records_scope
-    ON memorbit_records (user_id, agent_id, created_at);
-CREATE TABLE IF NOT EXISTS memorbit_history (
-    id TEXT NOT NULL REFERENCES memorbit_records (id) ON DELETE CASCADE,
-    version INTEGER NOT NULL,
-    text TEXT NOT NULL,
-    metadata JSON NOT NULL,
-    embedding BYTEA,
-    updated_at TIMESTAMPTZ NOT NULL,
-    valid_from TIMESTAMPTZ NOT NULL,
-    valid_to TIMESTAMPTZ NOT NULL,
-    PRIMARY KEY (id, version)
-);
-DO $$ BEGIN
-    IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'anon') THEN
-        ALTER TABLE memorbit_records ENABLE ROW LEVEL SECURITY;
-        ALTER TABLE memorbit_history ENABLE ROW LEVEL SECURITY;
-    END IF;
-END $$;
-COMMIT;
-";
+const SCHEMA: &str = include_str!("postgres.sql");
 const SELECT_CURRENT: &str = "
-SELECT id, user_id, agent_id, text, metadata::text AS metadata, embedding, created_at,
-       updated_at, version, valid_from, NULL::timestamptz AS valid_to
+SELECT id, user_id, agent_id, text, source, metadata::text AS metadata, embedding,
+       created_at, updated_at, version, valid_from, NULL::timestamptz AS valid_to
 FROM memorbit_records
 WHERE user_id = $1 AND (agent_id IS NULL OR agent_id = $2)";
 const SELECT_REPLACED: &str = "
-SELECT r.id, r.user_id, r.agent_id, h.text, h.metadata::text, h.embedding, r.created_at,
-       h.updated_at, h.version, h.valid_from, h.valid_to
+SELECT r.id, r.user_id, r.agent_id, h.text, h.source, h.metadata::text, h.embedding,
+       r.created_at, h.updated_at, h.version, h.valid_from, h.valid_to
 FROM memorbit_history h JOIN memorbit_records r ON r.id = h.id
 WHERE r.user_id = $1 AND (r.agent_id IS NULL OR r.agent_id = $2)";
 
@@ -113,7 +69,12 @@ impl PostgresStore {
         // behind a timeout.
         let mut client = config.connect(tls.clone())?;
         if options.create_table {
-            client.batch_execute(SCHEMA)?;
+            let mut transaction = client.transaction()?;
+            // Stops processes that start together from racing to create the tables.
+            transaction
+                .batch_execute("SELECT pg_advisory_xact_lock(hashtext('memorbit_records'))")?;
+            transaction.batch_execute(SCHEMA)?;
+            transaction.commit()?;
         }
         drop(client);
 
@@ -136,19 +97,20 @@ impl Store for PostgresStore {
         self.run(
             "INSERT INTO memorbit_records
                 (id, user_id, agent_id, text, metadata, embedding, created_at, updated_at,
-                 version, valid_from)
-             VALUES ($1, $2, $3, $4, $5::json, $6, $7, $8, $9, $10)",
+                 version, valid_from, source)
+             VALUES ($1, $2, $3, $4, $5::json, $6, $7, $8, $9, $10, $11)",
             &[
                 (&record.id, Type::TEXT),
                 (&record.user_id, Type::TEXT),
                 (&record.agent_id, Type::TEXT),
                 (&record.text, Type::TEXT),
                 (&to_json(&record.metadata)?, Type::TEXT),
-                (&record.embedding.as_deref().map(pack), Type::BYTEA),
+                (&record.embedding, Type::FLOAT4_ARRAY),
                 (&record.created_at, Type::TIMESTAMPTZ),
                 (&record.updated_at, Type::TIMESTAMPTZ),
                 (&record.version, Type::INT4),
                 (&record.valid_from, Type::TIMESTAMPTZ),
+                (&record.source, Type::TEXT),
             ],
         )?;
         Ok(())
@@ -196,33 +158,36 @@ impl Store for PostgresStore {
         if let Some(old) = replaced {
             transaction.query_typed(
                 "INSERT INTO memorbit_history
-                    (id, version, text, metadata, embedding, updated_at, valid_from, valid_to)
-                 VALUES ($1, $2, $3, $4::json, $5, $6, $7, $8)",
+                    (id, version, text, metadata, embedding, updated_at, valid_from, valid_to,
+                     source)
+                 VALUES ($1, $2, $3, $4::json, $5, $6, $7, $8, $9)",
                 &[
                     (&old.id, Type::TEXT),
                     (&old.version, Type::INT4),
                     (&old.text, Type::TEXT),
                     (&to_json(&old.metadata)?, Type::TEXT),
-                    (&old.embedding.as_deref().map(pack), Type::BYTEA),
+                    (&old.embedding, Type::FLOAT4_ARRAY),
                     (&old.updated_at, Type::TIMESTAMPTZ),
                     (&old.valid_from, Type::TIMESTAMPTZ),
                     (&old.valid_to, Type::TIMESTAMPTZ),
+                    (&old.source, Type::TEXT),
                 ],
             )?;
         }
         transaction.query_typed(
             "UPDATE memorbit_records SET
                 text = $2, metadata = $3::json, embedding = $4, updated_at = $5, version = $6,
-                valid_from = $7
+                valid_from = $7, source = $8
              WHERE id = $1",
             &[
                 (&current.id, Type::TEXT),
                 (&current.text, Type::TEXT),
                 (&to_json(&current.metadata)?, Type::TEXT),
-                (&current.embedding.as_deref().map(pack), Type::BYTEA),
+                (&current.embedding, Type::FLOAT4_ARRAY),
                 (&current.updated_at, Type::TIMESTAMPTZ),
                 (&current.version, Type::INT4),
                 (&current.valid_from, Type::TIMESTAMPTZ),
+                (&current.source, Type::TEXT),
             ],
         )?;
         transaction.commit()?;
@@ -249,6 +214,17 @@ impl Store for PostgresStore {
         )?;
         Ok(rows[0].get::<_, i64>(0) as u64)
     }
+
+    fn register_embedding(&self, model: &EmbeddingModel) -> Result<EmbeddingModel> {
+        self.run(
+            "INSERT INTO memorbit_embedding (id, name, dimensions) VALUES (1, $1, $2)
+             ON CONFLICT DO NOTHING",
+            &[(&model.name, Type::TEXT), (&i64::from(model.dimensions), Type::INT8)],
+        )?;
+        let rows = self.run("SELECT name, dimensions::int8 FROM memorbit_embedding", &[])?;
+        let dimensions = u32::try_from(rows[0].try_get::<_, i64>(1)?).map_err(Error::storage)?;
+        Ok(EmbeddingModel { name: rows[0].try_get(0)?, dimensions })
+    }
 }
 
 impl From<postgres::Error> for Error {
@@ -267,8 +243,9 @@ fn to_record(row: &Row) -> Result<Record> {
         user_id: row.try_get("user_id")?,
         agent_id: row.try_get("agent_id")?,
         text: row.try_get("text")?,
+        source: row.try_get("source")?,
         metadata: serde_json::from_str(row.try_get("metadata")?).map_err(Error::storage)?,
-        embedding: row.try_get::<_, Option<&[u8]>>("embedding")?.map(unpack),
+        embedding: row.try_get("embedding")?,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
         version: row.try_get("version")?,

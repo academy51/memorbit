@@ -11,13 +11,14 @@ class Record:
 
     The id stays the same when the text changes, and version goes up by one.
     valid_from and valid_to say when this text was current. valid_to is None for
-    the current version.
+    the current version. source is the original message, if it was kept.
 
     This is a copy: changing its metadata does not change what is stored.
     """
 
     id: str
     text: str
+    source: str | None = field(repr=False)
     user_id: str
     agent_id: str | None
     created_at: datetime

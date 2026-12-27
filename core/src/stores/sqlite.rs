@@ -6,7 +6,7 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 use super::{pack, unpack};
-use crate::{Changes, Error, Metadata, Record, Result, Revision, Scope, Store};
+use crate::{Changes, EmbeddingModel, Error, Metadata, Record, Result, Revision, Scope, Store};
 
 // Replaced versions live in their own table, so searches never read them, and
 // the foreign key deletes them together with their record.
@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS memorbit_records (
     user_id TEXT NOT NULL,
     agent_id TEXT,
     text TEXT NOT NULL,
+    source TEXT,
     metadata TEXT NOT NULL,
     embedding BLOB,
     created_at TEXT NOT NULL,
@@ -31,6 +32,7 @@ CREATE TABLE IF NOT EXISTS memorbit_history (
     id TEXT NOT NULL REFERENCES memorbit_records (id) ON DELETE CASCADE,
     version INTEGER NOT NULL,
     text TEXT NOT NULL,
+    source TEXT,
     metadata TEXT NOT NULL,
     embedding BLOB,
     updated_at TEXT NOT NULL,
@@ -38,15 +40,20 @@ CREATE TABLE IF NOT EXISTS memorbit_history (
     valid_to TEXT NOT NULL,
     PRIMARY KEY (id, version)
 );
+CREATE TABLE IF NOT EXISTS memorbit_embedding (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    name TEXT,
+    dimensions INTEGER NOT NULL
+);
 ";
 const SELECT_CURRENT: &str = "
-SELECT id, user_id, agent_id, text, metadata, embedding, created_at, updated_at,
+SELECT id, user_id, agent_id, text, source, metadata, embedding, created_at, updated_at,
        version, valid_from, NULL AS valid_to
 FROM memorbit_records
 WHERE user_id = ?1 AND (agent_id IS NULL OR agent_id = ?2)";
 const SELECT_REPLACED: &str = "
-SELECT r.id, r.user_id, r.agent_id, h.text, h.metadata, h.embedding, r.created_at,
-       h.updated_at, h.version, h.valid_from, h.valid_to
+SELECT r.id, r.user_id, r.agent_id, h.text, h.source, h.metadata, h.embedding,
+       r.created_at, h.updated_at, h.version, h.valid_from, h.valid_to
 FROM memorbit_history h JOIN memorbit_records r ON r.id = h.id
 WHERE r.user_id = ?1 AND (r.agent_id IS NULL OR r.agent_id = ?2)";
 
@@ -72,8 +79,8 @@ impl Store for SqliteStore {
         self.lock().execute(
             "INSERT INTO memorbit_records
                 (id, user_id, agent_id, text, metadata, embedding, created_at, updated_at,
-                 version, valid_from)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 version, valid_from, source)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 record.id,
                 record.user_id,
@@ -85,6 +92,7 @@ impl Store for SqliteStore {
                 to_text(record.updated_at),
                 record.version,
                 to_text(record.valid_from),
+                record.source,
             ],
         )?;
         Ok(())
@@ -139,8 +147,9 @@ impl Store for SqliteStore {
         if let Some(old) = replaced {
             transaction.execute(
                 "INSERT INTO memorbit_history
-                    (id, version, text, metadata, embedding, updated_at, valid_from, valid_to)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    (id, version, text, metadata, embedding, updated_at, valid_from, valid_to,
+                     source)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     old.id,
                     old.version,
@@ -150,13 +159,14 @@ impl Store for SqliteStore {
                     to_text(old.updated_at),
                     to_text(old.valid_from),
                     old.valid_to.map(to_text),
+                    old.source,
                 ],
             )?;
         }
         transaction.execute(
             "UPDATE memorbit_records SET
                 text = ?2, metadata = ?3, embedding = ?4, updated_at = ?5, version = ?6,
-                valid_from = ?7
+                valid_from = ?7, source = ?8
              WHERE id = ?1",
             params![
                 current.id,
@@ -166,6 +176,7 @@ impl Store for SqliteStore {
                 to_text(current.updated_at),
                 current.version,
                 to_text(current.valid_from),
+                current.source,
             ],
         )?;
         transaction.commit()?;
@@ -187,6 +198,18 @@ impl Store for SqliteStore {
             params![user_id, agent_id],
         )?;
         Ok(deleted as u64)
+    }
+
+    fn register_embedding(&self, model: &EmbeddingModel) -> Result<EmbeddingModel> {
+        let connection = self.lock();
+        connection.execute(
+            "INSERT INTO memorbit_embedding (id, name, dimensions) VALUES (1, ?1, ?2)
+             ON CONFLICT DO NOTHING",
+            params![model.name, model.dimensions],
+        )?;
+        Ok(connection.query_row("SELECT name, dimensions FROM memorbit_embedding", [], |row| {
+            Ok(EmbeddingModel { name: row.get(0)?, dimensions: row.get(1)? })
+        })?)
     }
 }
 
@@ -214,6 +237,7 @@ fn to_record(row: &Row<'_>) -> rusqlite::Result<Record> {
         user_id: row.get("user_id")?,
         agent_id: row.get("agent_id")?,
         text: row.get("text")?,
+        source: row.get("source")?,
         metadata: serde_json::from_str(&row.get::<_, String>("metadata")?)
             .map_err(|error| invalid(row, "metadata", error))?,
         embedding: row.get::<_, Option<Vec<u8>>>("embedding")?.as_deref().map(unpack),

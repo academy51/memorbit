@@ -1,13 +1,14 @@
 use std::cmp::Reverse;
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
-use crate::{Changes, Record, Result, Scope, Store};
+use crate::{Changes, EmbeddingModel, Record, Result, Scope, Store};
 
 /// Keeps memories in a map. They are gone when the process ends.
 #[derive(Default)]
 pub struct InMemoryStore {
     entries: Mutex<HashMap<String, Entry>>,
+    embedding: OnceLock<EmbeddingModel>,
 }
 
 struct Entry {
@@ -78,5 +79,9 @@ impl Store for InMemoryStore {
                 || agent_id.is_some_and(|agent| entry.current.agent_id.as_deref() != Some(agent))
         });
         Ok((before - entries.len()) as u64)
+    }
+
+    fn register_embedding(&self, model: &EmbeddingModel) -> Result<EmbeddingModel> {
+        Ok(self.embedding.get_or_init(|| model.clone()).clone())
     }
 }

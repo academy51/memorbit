@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use memorbit::stores::{InMemoryStore, PostgresOptions, PostgresStore, SqliteStore};
-use memorbit::{Memory, Metadata, Record, Scope, Store};
+use memorbit::{Error, Memory, Metadata, Record, Scope, Store};
 
 /// Keeps whatever a backend needs alive, and cleans it up afterwards.
 struct Backend {
@@ -72,6 +72,8 @@ backends!(in_memory, sqlite, postgres_server; {
     scopes_are_enforced,
     update_changes_only_what_is_given,
     update_keeps_history,
+    one_embedding_model_per_store,
+    sources_are_kept_only_on_request,
     search_uses_words_and_meaning,
     forgetting_in_bulk,
 });
@@ -110,8 +112,9 @@ fn scopes_are_enforced(store: Arc<dyn Store>) {
 
 fn update_changes_only_what_is_given(store: Arc<dyn Store>) {
     let scope = Scope::user("u1");
-    let embedded =
-        Memory::new(store.clone()).with_embedder(Box::new(|text| Ok(vec![text.len() as f32])));
+    let embedded = Memory::new(store.clone())
+        .with_embedder(Box::new(|text| Ok(vec![text.len() as f32])))
+        .with_embedding_model("length");
     let added = embedded.add("Pune", &scope, metadata(r#"{"k": 1}"#)).unwrap();
 
     let updated = embedded.update(&added.id, &scope, Some("Delhi"), None).unwrap().unwrap();
@@ -143,6 +146,35 @@ fn update_keeps_history(store: Arc<dyn Store>) {
 
     assert!(memory.forget(&added.id, &scope).unwrap());
     assert!(memory.history(&added.id, &scope).unwrap().is_empty());
+}
+
+fn one_embedding_model_per_store(store: Arc<dyn Store>) {
+    let scope = Scope::user("u1");
+    let memory = |size: usize, name: &str| {
+        Memory::new(store.clone())
+            .with_embedder(Box::new(move |_| Ok(vec![1.0; size])))
+            .with_embedding_model(name)
+    };
+    memory(2, "small").add("x", &scope, Metadata::new()).unwrap();
+    memory(2, "small").add("x", &scope, Metadata::new()).unwrap();
+    for other in [memory(2, "large"), memory(3, "small")] {
+        assert!(matches!(other.add("x", &scope, Metadata::new()), Err(Error::Invalid(_))));
+        assert!(matches!(other.search("x", &scope, 5), Err(Error::Invalid(_))));
+    }
+    assert_eq!(Memory::new(store.clone()).recent(&scope, None).unwrap().len(), 2);
+}
+
+fn sources_are_kept_only_on_request(store: Arc<dyn Store>) {
+    let scope = Scope::user("u1");
+    for (keep, expected) in [(false, None), (true, Some("the message".to_owned()))] {
+        let memory = Memory::new(store.clone()).keep_sources(keep);
+        let added = memory.add_from("x", Some("the message"), &scope, Metadata::new()).unwrap();
+        assert_eq!(added.source, expected);
+        memory.update(&added.id, &scope, Some("y"), None).unwrap();
+        let sources: Vec<_> =
+            memory.history(&added.id, &scope).unwrap().into_iter().map(|r| r.source).collect();
+        assert_eq!(sources, [None, expected]);
+    }
 }
 
 fn search_uses_words_and_meaning(store: Arc<dyn Store>) {

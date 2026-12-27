@@ -5,7 +5,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use ::memorbit as core;
 use core::stores::{PostgresOptions, SqliteStore};
-use core::{BoxError, Changes, Error, Metadata, Scope, Store};
+use core::{BoxError, Changes, EmbeddingModel, Error, Metadata, Scope, Store};
 use pyo3::exceptions::{PyException, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -65,6 +65,10 @@ impl Store for Handle {
 
     fn delete_all(&self, user_id: &str, agent_id: Option<&str>) -> core::Result<u64> {
         self.open()?.delete_all(user_id, agent_id)
+    }
+
+    fn register_embedding(&self, model: &EmbeddingModel) -> core::Result<EmbeddingModel> {
+        self.open()?.register_embedding(model)
     }
 
     fn search(
@@ -140,15 +144,24 @@ struct Memory {
 }
 
 #[pymethods]
+#[allow(clippy::too_many_arguments)] // They are keyword arguments in Python.
 impl Memory {
     #[new]
-    #[pyo3(signature = (store=None, *, embedder=None))]
-    fn new(store: Option<PyRef<'_, PyStore>>, embedder: Option<Py<PyAny>>) -> Self {
+    #[pyo3(signature = (store=None, *, embedder=None, embedding_model=None, keep_sources=false))]
+    fn new(
+        store: Option<PyRef<'_, PyStore>>,
+        embedder: Option<Py<PyAny>>,
+        embedding_model: Option<String>,
+        keep_sources: bool,
+    ) -> Self {
         let store = store.map_or_else(
             || Handle::new(core::stores::InMemoryStore::default()),
             |store| store.0.clone(),
         );
-        let mut inner = core::Memory::new(Arc::new(store.clone()));
+        let mut inner = core::Memory::new(Arc::new(store.clone())).keep_sources(keep_sources);
+        if let Some(name) = embedding_model {
+            inner = inner.with_embedding_model(name);
+        }
         if let Some(embedder) = embedder {
             inner = inner.with_embedder(Box::new(move |text| {
                 Python::attach(|py| embed(py, &embedder, text)).map_err(BoxError::from)
@@ -157,7 +170,7 @@ impl Memory {
         Self { inner, store }
     }
 
-    #[pyo3(signature = (text, *, user_id, agent_id=None, metadata=None))]
+    #[pyo3(signature = (text, *, user_id, agent_id=None, metadata=None, source=None))]
     fn add<'py>(
         &self,
         py: Python<'py>,
@@ -165,10 +178,12 @@ impl Memory {
         user_id: String,
         agent_id: Option<String>,
         metadata: Option<Bound<'py, PyAny>>,
+        source: Option<&str>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let scope = Scope { user_id, agent_id };
         let metadata = metadata.map(to_metadata).transpose()?.unwrap_or_default();
-        let record = py.detach(|| self.inner.add(text, &scope, metadata)).map_err(to_py_err)?;
+        let record =
+            py.detach(|| self.inner.add_from(text, source, &scope, metadata)).map_err(to_py_err)?;
         to_record(py, record)
     }
 
@@ -231,7 +246,7 @@ impl Memory {
         versions.into_iter().map(|record| to_record(py, record)).collect()
     }
 
-    #[pyo3(signature = (id, *, user_id, agent_id=None, text=None, metadata=None))]
+    #[pyo3(signature = (id, *, user_id, agent_id=None, text=None, metadata=None, source=None))]
     fn update<'py>(
         &self,
         py: Python<'py>,
@@ -240,11 +255,13 @@ impl Memory {
         agent_id: Option<String>,
         text: Option<&str>,
         metadata: Option<Bound<'py, PyAny>>,
+        source: Option<&str>,
     ) -> PyResult<Option<Bound<'py, PyAny>>> {
         let scope = Scope { user_id, agent_id };
         let metadata = metadata.map(to_metadata).transpose()?;
-        let record =
-            py.detach(|| self.inner.update(id, &scope, text, metadata)).map_err(to_py_err)?;
+        let record = py
+            .detach(|| self.inner.update_from(id, &scope, text, source, metadata))
+            .map_err(to_py_err)?;
         record.map(|record| to_record(py, record)).transpose()
     }
 
@@ -322,6 +339,7 @@ fn to_record(py: Python<'_>, record: core::Record) -> PyResult<Bound<'_, PyAny>>
     let fields = PyDict::new(py);
     fields.set_item("id", record.id)?;
     fields.set_item("text", record.text)?;
+    fields.set_item("source", record.source)?;
     fields.set_item("user_id", record.user_id)?;
     fields.set_item("agent_id", record.agent_id)?;
     fields.set_item("created_at", record.created_at)?;

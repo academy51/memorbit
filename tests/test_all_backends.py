@@ -116,11 +116,48 @@ def test_embedder_finds_meaning_without_shared_words(store):
     assert texts(memory.search("dinner", user_id="u1", limit=1)) == ["loves sushi"]
 
 
-def test_memories_from_another_embedder_still_match_by_keyword(store):
-    Memory(store).add("loves sushi", user_id="u1")
-    Memory(store, embedder=lambda text: [1.0, 0.0, 0.0]).add("sushi on Friday", user_id="u1")
-    found = Memory(store, embedder=embed).search("sushi", user_id="u1")
-    assert set(texts(found)) == {"loves sushi", "sushi on Friday"}
+def test_a_different_embedding_model_is_refused(store):
+    Memory(store).add("added without a model", user_id="u1")
+    first = Memory(store, embedder=embed, embedding_model="small")
+    first.add("loves sushi", user_id="u1")
+
+    other_size = Memory(store, embedder=lambda text: [1.0, 0.0, 0.0])
+    other_name = Memory(store, embedder=embed, embedding_model="large")
+    for other in (other_size, other_name):
+        with pytest.raises(ValueError, match="small with 2 dimensions"):
+            other.add("lost?", user_id="u1")
+        with pytest.raises(ValueError, match="small with 2 dimensions"):
+            other.search("sushi", user_id="u1")
+    assert len(first.recent(user_id="u1")) == 2
+
+    # The same model, named or not, and no model at all keep working.
+    for options in ({"embedder": embed, "embedding_model": "small"}, {"embedder": embed}, {}):
+        same = Memory(store, **options)
+        assert "loves sushi" in texts(same.search("sushi", user_id="u1"))
+
+
+def test_sources_are_dropped_unless_kept(memory):
+    added = memory.add("Likes tea", user_id="u1", source="I like tea, my number is 555")
+    assert added.source is None
+    assert memory.get(added.id, user_id="u1").source is None
+    updated = memory.update(added.id, user_id="u1", text="Likes coffee", source="now coffee")
+    assert updated.source is None
+
+
+def test_kept_sources_follow_their_text(store):
+    memory = Memory(store, keep_sources=True)
+    added = memory.add("Likes tea", user_id="u1", source="I like tea!")
+    assert memory.get(added.id, user_id="u1").source == "I like tea!"
+
+    # The metadata says nothing about the message. New text comes from a new one.
+    assert memory.update(added.id, user_id="u1", metadata={"k": 1}).source == "I like tea!"
+    memory.update(added.id, user_id="u1", text="Likes coffee", source="Coffee now")
+    memory.update(added.id, user_id="u1", text="Likes water")
+    history = memory.history(added.id, user_id="u1")
+    assert [r.source for r in history] == [None, "Coffee now", "I like tea!"]
+
+    with pytest.raises(ValueError):
+        memory.update(added.id, user_id="u1", metadata={}, source="without text")
 
 
 def test_update_replaces_only_what_is_given(memory):

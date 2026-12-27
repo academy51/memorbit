@@ -101,9 +101,24 @@ any function that turns text into a vector to match by meaning as well:
 memory = Memory(store, embedder=lambda text: my_model.embed(text))
 ```
 
-If you change to another embedding model, add your memories again. Vectors from
-different models cannot be compared, and this version does not detect the
-change: vectors of another length are ignored, so those memories match by word only.
+Vectors from different models cannot be compared, so a store holds those of one
+model. Name yours with `embedding_model="..."`, and memorbit raises an error if a
+different one is used later. Without a name it can only check the vector size. To
+change models, start a new store and add the memories again.
+
+## Keep the original message
+
+A memory is usually a short fact taken from a longer message. To be able to check
+it later, pass the message as `source`:
+
+```python
+memory = Memory(store, keep_sources=True)
+memory.add("Allergic to peanuts", user_id="sam", source="Careful, peanuts nearly killed me!")
+```
+
+This is off by default, because messages can hold more personal data than facts
+do. While it is off, `source` is dropped and never reaches the database. Old
+versions keep their own message, and forgetting a memory deletes it.
 
 ## Storage
 
@@ -128,8 +143,8 @@ This was tested on plain Postgres 16 with an `anon` role added, and not yet on a
 real Supabase project or through a pooler.
 
 **Your own database:** implement the `Store` trait in Rust
-([core/src/store.rs](https://github.com/academy51/memorbit/blob/main/core/src/store.rs)). It has seven methods: `insert`, `get`,
-`recent`, `history`, `update`, `delete` and `delete_all`. Search works without extra code;
+([core/src/store.rs](https://github.com/academy51/memorbit/blob/main/core/src/store.rs)). It has eight methods: `insert`, `get`,
+`recent`, `history`, `update`, `delete`, `delete_all` and `register_embedding`. Search works without extra code;
 override `search` to use a native index. Add your backend to
 [core/tests/all_backends.rs](https://github.com/academy51/memorbit/blob/main/core/tests/all_backends.rs) to check it. Backends
 written in Python are not supported yet.

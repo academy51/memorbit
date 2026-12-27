@@ -20,4 +20,6 @@ pub mod stores;
 pub use error::{BoxError, Error, Result};
 pub use memory::{Embedder, Memory};
 pub use ranking::rank_records;
-pub use store::{Changes, Metadata, NewText, Record, Revision, Scope, SearchResult, Store};
+pub use store::{
+    Changes, EmbeddingModel, Metadata, NewText, Record, Revision, Scope, SearchResult, Store,
+};

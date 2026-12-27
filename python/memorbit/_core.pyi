@@ -45,6 +45,10 @@ class Memory:
 
     With no store, memories stay in this process. Pass an embedder, any
     function from text to a vector, to search by meaning as well as by keyword.
+    Name its model with embedding_model, so that the store refuses another one.
+
+    keep_sources keeps the original messages passed as source. It is off by
+    default, because messages can hold more personal data than facts do.
     """
 
     def __new__(
@@ -52,6 +56,8 @@ class Memory:
         store: Store | None = None,
         *,
         embedder: Callable[[str], Iterable[float]] | None = None,
+        embedding_model: str | None = None,
+        keep_sources: bool = False,
     ) -> Self: ...
     def add(
         self,
@@ -60,8 +66,12 @@ class Memory:
         user_id: str,
         agent_id: str | None = None,
         metadata: Mapping[str, Any] | None = None,
+        source: str | None = None,
     ) -> Record:
-        """Store a memory. Without agent_id, all of the user's agents share it."""
+        """Store a memory. Without agent_id, all of the user's agents share it.
+
+        source is the original message. It is dropped unless keep_sources is on.
+        """
 
     def search(
         self, query: str, *, user_id: str, agent_id: str | None = None, limit: int = 5
@@ -85,6 +95,7 @@ class Memory:
         agent_id: str | None = None,
         text: str | None = None,
         metadata: Mapping[str, Any] | None = None,
+        source: str | None = None,
     ) -> Record | None:
         """Replace the text, the metadata, or both. Return None if not in scope.
 

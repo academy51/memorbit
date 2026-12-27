@@ -1,10 +1,11 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use chrono::{DateTime, Utc};
 
 use crate::stores::InMemoryStore;
 use crate::{
-    BoxError, Changes, Error, Metadata, NewText, Record, Result, Scope, SearchResult, Store,
+    BoxError, Changes, EmbeddingModel, Error, Metadata, NewText, Record, Result, Scope,
+    SearchResult, Store,
 };
 
 /// Turns text into a vector, usually by calling an embedding model.
@@ -16,11 +17,21 @@ pub type Embedder = Box<dyn Fn(&str) -> Result<Vec<f32>, BoxError> + Send + Sync
 pub struct Memory {
     store: Arc<dyn Store>,
     embedder: Option<Embedder>,
+    embedding_model: Option<String>,
+    /// The vector size that the store accepted, once it has.
+    dimensions: OnceLock<u32>,
+    keep_sources: bool,
 }
 
 impl Memory {
     pub fn new(store: Arc<dyn Store>) -> Self {
-        Self { store, embedder: None }
+        Self {
+            store,
+            embedder: None,
+            embedding_model: None,
+            dimensions: OnceLock::new(),
+            keep_sources: false,
+        }
     }
 
     pub fn in_memory() -> Self {
@@ -33,15 +44,43 @@ impl Memory {
         self
     }
 
+    /// Names the model behind the embedder, so that a store filled by one model
+    /// refuses another. Without a name, only the vector size is checked.
+    pub fn with_embedding_model(mut self, name: impl Into<String>) -> Self {
+        self.embedding_model = Some(name.into());
+        self
+    }
+
+    /// Keeps the original message passed as `source`. Off by default, because
+    /// messages can hold more personal data than the facts taken from them.
+    pub fn keep_sources(mut self, keep: bool) -> Self {
+        self.keep_sources = keep;
+        self
+    }
+
     /// Stores a memory. If the scope has no agent, all the user's agents share it.
     pub fn add(&self, text: &str, scope: &Scope, metadata: Metadata) -> Result<Record> {
+        self.add_from(text, None, scope, metadata)
+    }
+
+    /// Stores a memory with the original message it came from. The message is
+    /// dropped unless [`Memory::keep_sources`] is on.
+    pub fn add_from(
+        &self,
+        text: &str,
+        source: Option<&str>,
+        scope: &Scope,
+        metadata: Metadata,
+    ) -> Result<Record> {
         check_scope(scope)?;
+        let source = self.source(source)?;
         check("text", text)?;
         let embedding = self.embed(text)?;
         let now = now();
         let record = Record {
             id: uuid::Uuid::new_v4().simple().to_string(),
             text: text.to_owned(),
+            source,
             user_id: scope.user_id.clone(),
             agent_id: scope.agent_id.clone(),
             created_at: now,
@@ -99,16 +138,33 @@ impl Memory {
         text: Option<&str>,
         metadata: Option<Metadata>,
     ) -> Result<Option<Record>> {
+        self.update_from(id, scope, text, None, metadata)
+    }
+
+    /// Like [`Memory::update`], with the original message the new text came from.
+    /// The message is dropped unless [`Memory::keep_sources`] is on.
+    pub fn update_from(
+        &self,
+        id: &str,
+        scope: &Scope,
+        text: Option<&str>,
+        source: Option<&str>,
+        metadata: Option<Metadata>,
+    ) -> Result<Option<Record>> {
         check_scope(scope)?;
         check("id", id)?;
         if text.is_none() && metadata.is_none() {
             return Err(Error::Invalid("pass text, metadata or both".into()));
         }
+        if text.is_none() && source.is_some() {
+            return Err(Error::Invalid("a source needs the text that came from it".into()));
+        }
+        let source = self.source(source)?;
         let text = match text {
             None => None,
             Some(text) => {
                 check("text", text)?;
-                Some(NewText { text: text.to_owned(), embedding: self.embed(text)? })
+                Some(NewText { text: text.to_owned(), source, embedding: self.embed(text)? })
             }
         };
         self.store.update(id, scope, &Changes { updated_at: now(), text, metadata })
@@ -142,7 +198,35 @@ impl Memory {
                 "the embedder returned an empty or non-finite vector".into(),
             ));
         }
+        self.check_model(u32::try_from(vector.len()).unwrap_or(u32::MAX))?;
         Ok(Some(vector))
+    }
+
+    fn check_model(&self, dimensions: u32) -> Result<()> {
+        if self.dimensions.get() == Some(&dimensions) {
+            return Ok(());
+        }
+        let ours = EmbeddingModel { name: self.embedding_model.clone(), dimensions };
+        let saved = self.store.register_embedding(&ours)?;
+        let same_name = match (&ours.name, &saved.name) {
+            (Some(ours), Some(saved)) => ours == saved,
+            _ => true,
+        };
+        if saved.dimensions != dimensions || !same_name {
+            return Err(Error::Invalid(format!(
+                "this store holds embeddings from {}, but the embedder is {}; use the same \
+                 model, or a new store",
+                describe(&saved),
+                describe(&ours),
+            )));
+        }
+        self.dimensions.set(dimensions).ok();
+        Ok(())
+    }
+
+    fn source(&self, source: Option<&str>) -> Result<Option<String>> {
+        source.map_or(Ok(()), |source| check("source", source))?;
+        Ok(source.filter(|_| self.keep_sources).map(str::to_owned))
     }
 }
 
@@ -153,6 +237,11 @@ fn now() -> DateTime<Utc> {
     let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
     *last = Utc::now().timestamp_micros().max(*last + 1);
     DateTime::from_timestamp_micros(*last).unwrap_or_default()
+}
+
+fn describe(model: &EmbeddingModel) -> String {
+    let name = model.name.as_deref().unwrap_or("an unnamed model");
+    format!("{name} with {} dimensions", model.dimensions)
 }
 
 fn check_scope(scope: &Scope) -> Result<()> {
