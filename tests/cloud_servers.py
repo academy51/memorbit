@@ -106,8 +106,39 @@ class DynamoDBServer(Server):
             pass
 
 
+class CosmosDBServer(Server):
+    variable = "MEMORBIT_TEST_COSMOSDB"
+    too_big = 3_000_000
+
+    def __init__(self):
+        super().__init__()
+        from azure.cosmos import CosmosClient
+
+        # Microsoft's emulator does not check the key.
+        key = os.environ.get("MEMORBIT_TEST_COSMOSDB_KEY", "dGVzdA==")
+        self.client = CosmosClient(self.url, key)
+
+    def open(self, place, create=True):
+        from memorbit.cosmosdb import CosmosDBStore
+
+        return CosmosDBStore(self.client, database=place, create_container=create)
+
+    def everything(self, place):
+        container = self.client.get_database_client(place).get_container_client("memorbit")
+        return list(container.query_items("SELECT * FROM c", enable_cross_partition_query=True))
+
+    def drop(self, place):
+        from azure.cosmos.exceptions import CosmosResourceNotFoundError
+
+        try:
+            self.client.delete_database(place)
+        except CosmosResourceNotFoundError:
+            pass
+
+
 CLOUD_SERVERS = {
     "elasticsearch": ElasticsearchServer,
     "opensearch": OpenSearchServer,
     "dynamodb": DynamoDBServer,
+    "cosmosdb": CosmosDBServer,
 }

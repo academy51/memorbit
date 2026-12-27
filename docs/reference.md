@@ -23,6 +23,7 @@
 ::: memorbit.elasticsearch.ElasticsearchStore
 ::: memorbit.opensearch.OpenSearchStore
 ::: memorbit.dynamodb.DynamoDBStore
+::: memorbit.cosmosdb.CosmosDBStore
 
 ## Your own storage
 

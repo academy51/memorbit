@@ -16,6 +16,7 @@ Nothing has been released on PyPI yet. The code on `main` has:
   database you connect in Python.
 - Storage in Elasticsearch and OpenSearch, which pick matches with their own index.
 - Storage in Amazon DynamoDB.
+- Storage in Azure Cosmos DB.
 - Learning from conversations with any language model: `learn` checks each fact against
   the user's own words before saving it, and `merge_duplicates` cleans up repeats.
 - Memories that expire: give one an `expires_at`, and it is no longer found after that.

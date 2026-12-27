@@ -465,6 +465,7 @@ versions keep their own message, and forgetting a memory deletes it.
 | MongoDB | `MongoDBStore("mongodb://user:password@host:27017/database")` | servers and several processes |
 | Elasticsearch, OpenSearch | `ElasticsearchStore(client)`, `OpenSearchStore(client)` | many memories per user |
 | Amazon DynamoDB | `DynamoDBStore("memorbit")` | apps on AWS, without a server to run |
+| Azure Cosmos DB | `CosmosDBStore(client)` | apps on Azure, without a server to run |
 
 **Supabase** is Postgres, so pass the connection string from your project's
 Connect dialog to `PostgresStore`.
@@ -590,6 +591,33 @@ store = DynamoDBStore("memorbit")  # uses your usual AWS region and credentials
 
 This was tested on Amazon's local version of DynamoDB, and not yet on AWS itself.
 
+**Azure Cosmos DB**, with the NoSQL API: `pip install "memorbit[cosmosdb]" azure-identity`.
+
+```python
+from azure.cosmos import CosmosClient
+from azure.identity import DefaultAzureCredential
+from memorbit.cosmosdb import CosmosDBStore
+
+client = CosmosClient("https://my-account.documents.azure.com", DefaultAzureCredential())
+store = CosmosDBStore(client, create_container=False)
+```
+
+- With an account key, leave out `create_container=False` and the store creates the
+  database and container `memorbit`. Azure's Entra ID sign-in, as above, can't create
+  them, so make them first, with the partition key `/partition`.
+- On an account with provisioned throughput, a container costs money even when idle.
+- With the default *session* consistency, a process always sees its own changes, and
+  another process may see them a moment later. Updates never overwrite each other.
+- A search reads all memories in scope, and Azure bills for each read.
+- One version of a memory can have about 2 MB, and one user 20 GB.
+
+This was tested on Microsoft's Cosmos DB emulator, which doesn't check sign-in, and
+not yet on Azure itself.
+
+**Managed Postgres and MySQL**, such as Amazon RDS and Aurora or Azure Database, speak
+the same language as the originals, so use `PostgresStore` or `MySQLStore` with a user
+name and password. They were not tried yet.
+
 ### When a new version changes the tables
 
 SQLite, Postgres, MySQL and MariaDB databases remember their version in a table
@@ -668,7 +696,7 @@ let found = memory.search("Any peanuts in this?", &sam, 5)?;
 ```sh
 python -m venv .venv && . .venv/bin/activate
 pip install maturin pytest 'psycopg[binary]' 'pymysql[rsa]' redis pymongo
-pip install elasticsearch opensearch-py boto3
+pip install elasticsearch opensearch-py boto3 azure-cosmos
 pip install langchain langgraph 'a2a-sdk[http-server]' mcp  # for the agent tests
 pip install strands-agents google-adk llama-index-core agent-framework-core crewai  # Python 3.11 to 3.13
 maturin develop && pytest   # every backend, from Python
@@ -687,6 +715,7 @@ export MEMORBIT_TEST_MONGODB=mongodb://127.0.0.1:27017/test
 export MEMORBIT_TEST_ELASTICSEARCH=http://127.0.0.1:9200
 export MEMORBIT_TEST_OPENSEARCH=http://127.0.0.1:9201
 export MEMORBIT_TEST_DYNAMODB=http://127.0.0.1:8000
+export MEMORBIT_TEST_COSMOSDB=http://127.0.0.1:8081
 ```
 <!-- --8<-- [end:tests] -->
 

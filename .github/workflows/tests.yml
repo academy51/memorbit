@@ -30,7 +30,7 @@ jobs:
       - run: >-
           pip install mypy typing_extensions
           ".[langchain,langgraph,a2a,mcp,strands,google-adk,llama-index,agent-framework,crewai,
-          elasticsearch,opensearch,dynamodb]"
+          elasticsearch,opensearch,dynamodb,cosmosdb]"
       - run: mypy --strict python/memorbit
 
   # Every agent framework together. Some of them need Python 3.11 to 3.13.
@@ -171,10 +171,14 @@ jobs:
       dynamodb:
         image: amazon/dynamodb-local:3.3.0
         ports: ["8000:8000"]
+      cosmosdb:
+        image: mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-latest
+        ports: ["8081:8081", "8080:8080"]
     env:
       MEMORBIT_TEST_ELASTICSEARCH: http://127.0.0.1:9200
       MEMORBIT_TEST_OPENSEARCH: http://127.0.0.1:9201
       MEMORBIT_TEST_DYNAMODB: http://127.0.0.1:8000
+      MEMORBIT_TEST_COSMOSDB: http://127.0.0.1:8081
     steps:
       - uses: actions/checkout@v7
         with:
@@ -183,5 +187,6 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
-      - run: pip install pytest ".[elasticsearch,opensearch,dynamodb]"
+      - run: pip install pytest ".[elasticsearch,opensearch,dynamodb,cosmosdb]"
+      - run: curl -sf --retry 30 --retry-delay 2 --retry-all-errors http://127.0.0.1:8080/ready
       - run: python -m pytest -rs tests/test_cloud_stores.py tests/test_all_backends.py
