@@ -1,0 +1,20 @@
+# Changelog
+
+Changes that users will notice, newest first. Versions follow
+[Semantic Versioning](https://semver.org). Before 1.0, any release may change the API.
+
+## Unreleased
+
+Nothing has been released on PyPI yet. The code on `main` has:
+
+- Memories per user and per agent: add, search, update, list and forget.
+- History: an update keeps the old text, with the dates it was current.
+- Search by words, and by meaning with your own embedding function.
+- A check that stops a store from mixing two embedding models.
+- Original messages kept next to a memory, off by default.
+- Storage in memory, SQLite, Postgres, MySQL or MariaDB, Redis or MongoDB, or in a
+  database you connect in Python.
+- Tools for LangChain, LangGraph, A2A and other agent frameworks.
+- Databases made by an older version upgrade themselves when opened.
+- A Supabase extension that lets signed-in users read, search and delete their own
+  memories.

@@ -1,31 +1,39 @@
 # memorbit
 
+<!-- --8<-- [start:intro] -->
 Long-term memory for AI agents and chat agents. A Rust core with Python
 bindings. Start in memory, then move to SQLite, Postgres, MySQL, Redis or MongoDB
 by changing one line.
 
 > Early version. The API may change between releases. Databases upgrade
 > themselves, but keep a backup of important data.
+<!-- --8<-- [end:intro] -->
+
+[Contributing](https://github.com/academy51/memorbit/blob/main/CONTRIBUTING.md) ·
+[Changelog](https://github.com/academy51/memorbit/blob/main/CHANGELOG.md) ·
+[Security](https://github.com/academy51/memorbit/blob/main/SECURITY.md)
 
 ## Install
 
-With Python 3.10 or newer:
+<!-- --8<-- [start:install] -->
+memorbit is not on PyPI yet, so `pip install memorbit` does not work. Install it
+from the code instead. You need Python 3.10 or newer, Git, a current
+[Rust](https://rustup.rs) and a C compiler. On Linux you also need `pkg-config` and
+the OpenSSL headers (`apt install build-essential pkg-config libssl-dev`).
 
 ```sh
-pip install memorbit
+pip install git+https://github.com/academy51/memorbit
 ```
 
-There are ready-made packages for Linux (x86-64 and ARM, glibc 2.28 or newer),
-macOS (Intel and Apple silicon) and Windows (x86-64). Anywhere else, pip builds
-it from source, which needs [Rust](https://rustup.rs), a C compiler and, on
-Linux, `pkg-config` and the OpenSSL headers
-(`apt install build-essential pkg-config libssl-dev`). To build your own copy of
-the code, run `pip install .` in its folder.
+The first build takes a few minutes. To work on the code instead, clone it and run
+`pip install .` in its folder.
 
 It is not on crates.io yet.
+<!-- --8<-- [end:install] -->
 
 ## Use it from Python
 
+<!-- --8<-- [start:python] -->
 ```python
 from memorbit import Memory, SQLiteStore
 
@@ -73,9 +81,11 @@ scope behaves as if it does not exist. The ids are trusted as given, so take
 To delete in bulk, use `forget_agent(user_id=..., agent_id=...)` for one agent's
 own memories, or `forget_user(user_id=...)` for everything about a user. Both
 delete the history too. Database backups are yours to manage.
+<!-- --8<-- [end:python] -->
 
 ## A chat agent that remembers
 
+<!-- --8<-- [start:chat-agent] -->
 [examples/chat_agent.py](https://github.com/academy51/memorbit/blob/main/examples/chat_agent.py) runs without an API key. The heart of it:
 
 ```python
@@ -91,9 +101,11 @@ def reply(self, text):
 ```
 
 Run it, say "My dog is called Rex", quit, run it again and ask "What is my dog called?".
+<!-- --8<-- [end:chat-agent] -->
 
 ## Use it with agent frameworks
 
+<!-- --8<-- [start:frameworks] -->
 Installing memorbit alone brings in none of these. Add what you use:
 
 ```sh
@@ -155,9 +167,11 @@ remembered = mine.recall("What is my dog called?")  # add this to the system pro
 OpenAI Agents SDK, Pydantic AI, Google ADK, LlamaIndex, CrewAI, Strands, Agno and
 Microsoft Agent Framework all turned these into tools correctly in December 2026.
 Some want them wrapped first, such as `function_tool(mine.save_memory)`.
+<!-- --8<-- [end:frameworks] -->
 
 ## Search by meaning
 
+<!-- --8<-- [start:meaning] -->
 By default search matches words, so "dinner" does not find "loves sushi". Pass
 any function that turns text into a vector to match by meaning as well:
 
@@ -169,9 +183,11 @@ Vectors from different models cannot be compared, so a store holds those of one
 model. Name yours with `embedding_model="..."`, and memorbit raises an error if a
 different one is used later. Without a name it can only check the vector size. To
 change models, start a new store and add the memories again.
+<!-- --8<-- [end:meaning] -->
 
 ## Keep the original message
 
+<!-- --8<-- [start:sources] -->
 A memory is usually a short fact taken from a longer message. To be able to check
 it later, pass the message as `source`:
 
@@ -183,9 +199,11 @@ memory.add("Allergic to peanuts", user_id="sam", source="Careful, peanuts nearly
 This is off by default, because messages can hold more personal data than facts
 do. While it is off, `source` is dropped and never reaches the database. Old
 versions keep their own message, and forgetting a memory deletes it.
+<!-- --8<-- [end:sources] -->
 
 ## Storage
 
+<!-- --8<-- [start:storage] -->
 | Backend | Create it with | Good for |
 | --- | --- | --- |
 | In memory | `InMemoryStore()` | tests and short-lived agents |
@@ -276,9 +294,11 @@ and every shared test will run against it.
 which has the same methods, and add yours to
 [core/tests/all_backends.rs](https://github.com/academy51/memorbit/blob/main/core/tests/all_backends.rs). Rust is faster when a
 search reads many memories, because each one doesn't have to pass through Python.
+<!-- --8<-- [end:storage] -->
 
 ## Use it from Rust
 
+<!-- --8<-- [start:rust] -->
 ```rust
 use memorbit::{Memory, Metadata, Scope, stores::SqliteStore};
 use std::sync::Arc;
@@ -288,9 +308,11 @@ let sam = Scope::user("sam");
 memory.add("Allergic to peanuts", &sam, Metadata::new())?;
 let found = memory.search("Any peanuts in this?", &sam, 5)?;
 ```
+<!-- --8<-- [end:rust] -->
 
 ## Limits today
 
+<!-- --8<-- [start:limits] -->
 - Search reads all memories in scope and ranks them. On a small cloud machine,
   1,000 memories took 2 to 8 ms, or 9 to 29 ms with 1,536-number vectors, and
   10,000 memories took 27 to 50 ms without vectors.
@@ -303,9 +325,11 @@ let found = memory.search("Any peanuts in this?", &sam, 5)?;
   calling `update`.
 - You can read one memory's history, but not search as of a past date.
 - Calls are synchronous. Python threads can run at the same time as a call.
+<!-- --8<-- [end:limits] -->
 
 ## Tests
 
+<!-- --8<-- [start:tests] -->
 ```sh
 python -m venv .venv && . .venv/bin/activate
 pip install maturin pytest 'psycopg[binary]' 'pymysql[rsa]' redis pymongo
@@ -324,9 +348,11 @@ export MEMORBIT_TEST_MARIADB=mysql://user:password@127.0.0.1:3307/mysql
 export MEMORBIT_TEST_REDIS=redis://127.0.0.1:6379/0
 export MEMORBIT_TEST_MONGODB=mongodb://127.0.0.1:27017/test
 ```
+<!-- --8<-- [end:tests] -->
 
 ## Releasing
 
+<!-- --8<-- [start:releasing] -->
 1. Change the version in `Cargo.toml`, run `cargo check` to update `Cargo.lock`,
    and merge that to main.
 2. If the dependencies changed, install
@@ -337,6 +363,7 @@ export MEMORBIT_TEST_MONGODB=mongodb://127.0.0.1:27017/test
 3. Publish a GitHub release with a new tag, such as `v0.0.2` for version 0.0.2.
 4. `release.yml` builds and tests the packages, then uploads them to PyPI. A
    version on PyPI can never be replaced, only followed by a new one.
+<!-- --8<-- [end:releasing] -->
 
 ## Licence
 

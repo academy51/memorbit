@@ -9,7 +9,7 @@ your project's connection string is enough, and nobody else can read the tables.
 
 ## Set up
 
-1. Copy the files in [migrations](migrations) into your project's
+1. Copy the files in [migrations](https://github.com/academy51/memorbit/tree/main/supabase/migrations) into your project's
    `supabase/migrations` folder and run `supabase db push`, or run them in order
    in the SQL editor. If memorbit has already created its tables, that's fine.
    After upgrading memorbit, do the same with any new files.

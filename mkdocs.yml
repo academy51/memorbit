@@ -1,0 +1,72 @@
+# Built with Zensical, which reads the MkDocs configuration format.
+site_name: memorbit
+site_description: Long-term memory for AI agents and chat agents
+site_url: https://academy51.github.io/memorbit/
+repo_url: https://github.com/academy51/memorbit
+edit_uri: ""
+
+theme:
+  name: material
+  # Load no fonts from Google.
+  font: false
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      toggle: { icon: material/weather-night, name: Use dark colours }
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      toggle: { icon: material/weather-sunny, name: Use light colours }
+  features: [content.code.copy, navigation.sections]
+
+nav:
+  - Start:
+      - Overview: index.md
+      - install.md
+      - python.md
+      - chat-agent.md
+  - Guides:
+      - frameworks.md
+      - storage.md
+      - supabase.md
+      - search.md
+      - rust.md
+  - Reference:
+      - reference.md
+  - Project:
+      - contributing.md
+      - changelog.md
+      - security.md
+
+exclude_docs: requirements.txt
+
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [python]
+          options:
+            allow_inspection: false
+            heading_level: 3
+            show_root_heading: true
+            show_source: false
+            show_signature_annotations: true
+            separate_signature: true
+            signature_crossrefs: true
+            members_order: source
+            show_if_no_docstring: true
+
+markdown_extensions:
+  - tables
+  - pymdownx.highlight
+  - pymdownx.superfences
+  # Pages include parts of README.md and other files, so each fact is written once.
+  - pymdownx.snippets:
+      check_paths: true
+
+validation:
+  links:
+    anchors: warn
+    unrecognized_links: warn
