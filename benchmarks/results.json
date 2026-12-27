@@ -1,0 +1,177 @@
+{
+  "dataset": "LongMemEval-S cleaned",
+  "memorbit": "0.0.1",
+  "store": "in memory",
+  "embedding_model": "sentence-transformers/all-MiniLM-L6-v2",
+  "python": "3.13.18",
+  "results": {
+    "words": {
+      "session": {
+        "questions": 470,
+        "any@1": 0.8702,
+        "all@1": 0.3085,
+        "any@5": 0.9511,
+        "all@5": 0.8213,
+        "any@10": 0.9787,
+        "all@10": 0.8915,
+        "ndcg@10": 0.8915
+      },
+      "message": {
+        "questions": 470,
+        "any@1": 0.5191,
+        "all@1": 0.2085,
+        "any@5": 0.7915,
+        "all@5": 0.5489,
+        "any@10": 0.8596,
+        "all@10": 0.6894,
+        "ndcg@10": 0.6335
+      },
+      "session_by_type": {
+        "knowledge-update": {
+          "questions": 72,
+          "any@1": 0.9722,
+          "all@1": 0.0,
+          "any@5": 1.0,
+          "all@5": 0.9861,
+          "any@10": 1.0,
+          "all@10": 0.9861,
+          "ndcg@10": 0.9742
+        },
+        "multi-session": {
+          "questions": 121,
+          "any@1": 0.8264,
+          "all@1": 0.0,
+          "any@5": 0.9504,
+          "all@5": 0.6364,
+          "any@10": 0.9917,
+          "all@10": 0.7769,
+          "ndcg@10": 0.8421
+        },
+        "single-session-assistant": {
+          "questions": 56,
+          "any@1": 1.0,
+          "all@1": 1.0,
+          "any@5": 1.0,
+          "all@5": 1.0,
+          "any@10": 1.0,
+          "all@10": 1.0,
+          "ndcg@10": 1.0
+        },
+        "single-session-preference": {
+          "questions": 30,
+          "any@1": 0.4,
+          "all@1": 0.4,
+          "any@5": 0.6667,
+          "all@5": 0.6667,
+          "any@10": 0.8667,
+          "all@10": 0.8667,
+          "ndcg@10": 0.609
+        },
+        "single-session-user": {
+          "questions": 64,
+          "any@1": 0.9688,
+          "all@1": 0.9688,
+          "any@5": 1.0,
+          "all@5": 1.0,
+          "any@10": 1.0,
+          "all@10": 1.0,
+          "ndcg@10": 0.9853
+        },
+        "temporal-reasoning": {
+          "questions": 127,
+          "any@1": 0.8583,
+          "all@1": 0.1181,
+          "any@5": 0.9449,
+          "all@5": 0.7717,
+          "any@10": 0.9606,
+          "all@10": 0.8504,
+          "ndcg@10": 0.8632
+        }
+      }
+    },
+    "words and meaning": {
+      "session": {
+        "questions": 470,
+        "any@1": 0.9128,
+        "all@1": 0.3255,
+        "any@5": 0.9809,
+        "all@5": 0.8957,
+        "any@10": 0.9957,
+        "all@10": 0.9638,
+        "ndcg@10": 0.9409
+      },
+      "message": {
+        "questions": 470,
+        "any@1": 0.5,
+        "all@1": 0.1979,
+        "any@5": 0.8447,
+        "all@5": 0.5638,
+        "any@10": 0.917,
+        "all@10": 0.7553,
+        "ndcg@10": 0.6544
+      },
+      "session_by_type": {
+        "knowledge-update": {
+          "questions": 72,
+          "any@1": 0.9722,
+          "all@1": 0.0,
+          "any@5": 1.0,
+          "all@5": 1.0,
+          "any@10": 1.0,
+          "all@10": 1.0,
+          "ndcg@10": 0.9855
+        },
+        "multi-session": {
+          "questions": 121,
+          "any@1": 0.9091,
+          "all@1": 0.0,
+          "any@5": 0.9669,
+          "all@5": 0.7769,
+          "any@10": 1.0,
+          "all@10": 0.9421,
+          "ndcg@10": 0.9233
+        },
+        "single-session-assistant": {
+          "questions": 56,
+          "any@1": 1.0,
+          "all@1": 1.0,
+          "any@5": 1.0,
+          "all@5": 1.0,
+          "any@10": 1.0,
+          "all@10": 1.0,
+          "ndcg@10": 1.0
+        },
+        "single-session-preference": {
+          "questions": 30,
+          "any@1": 0.6667,
+          "all@1": 0.6667,
+          "any@5": 0.9667,
+          "all@5": 0.9667,
+          "any@10": 0.9667,
+          "all@10": 0.9667,
+          "ndcg@10": 0.8382
+        },
+        "single-session-user": {
+          "questions": 64,
+          "any@1": 0.9531,
+          "all@1": 0.9531,
+          "any@5": 1.0,
+          "all@5": 1.0,
+          "any@10": 1.0,
+          "all@10": 1.0,
+          "ndcg@10": 0.9827
+        },
+        "temporal-reasoning": {
+          "questions": 127,
+          "any@1": 0.8819,
+          "all@1": 0.126,
+          "any@5": 0.9685,
+          "all@5": 0.8346,
+          "any@10": 0.9921,
+          "all@10": 0.9291,
+          "ndcg@10": 0.9095
+        }
+      }
+    }
+  }
+}

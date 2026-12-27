@@ -30,3 +30,4 @@ Nothing has been released on PyPI yet. The code on `main` has:
   of reading all of a user's memories.
 - A Supabase extension that lets signed-in users read, search and delete their own
   memories.
+- A repeatable search quality benchmark, with published results.

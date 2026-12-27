@@ -3,6 +3,7 @@
 ## Memory
 
 ::: memorbit.Memory
+::: memorbit.AsyncMemory
 
 ## Results
 

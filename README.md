@@ -9,6 +9,7 @@ by changing one line.
 > themselves, but keep a backup of important data.
 <!-- --8<-- [end:intro] -->
 
+[Search quality](https://github.com/academy51/memorbit/blob/main/docs/quality.md) ·
 [Contributing](https://github.com/academy51/memorbit/blob/main/CONTRIBUTING.md) ·
 [Changelog](https://github.com/academy51/memorbit/blob/main/CHANGELOG.md) ·
 [Security](https://github.com/academy51/memorbit/blob/main/SECURITY.md)
@@ -25,8 +26,9 @@ the OpenSSL headers (`apt install build-essential pkg-config libssl-dev`).
 pip install git+https://github.com/academy51/memorbit
 ```
 
-The first build takes a few minutes. To work on the code instead, clone it and run
-`pip install .` in its folder.
+The first build takes a few minutes. After it, commands such as
+`pip install "memorbit[langchain]"` work too: they add the packages that one feature
+needs. To work on the code instead, clone it and run `pip install .` in its folder.
 
 It is not on crates.io yet.
 <!-- --8<-- [end:install] -->
@@ -140,7 +142,7 @@ and memorbit checks before it saves:
 - **Outdated facts are updated**, with the old text kept as history. `learn` never
   deletes anything.
 - **Passwords, keys and card numbers are skipped** when they are easy to recognise.
-- **Facts that end get an end.** "I'm in Paris until Friday" [expires](#let-memories-expire)
+- **Facts that end get an end.** "I'm in Paris until Friday" [expires](https://github.com/academy51/memorbit#let-memories-expire)
   after Friday. It doesn't replace "Lives in Oslo", which lasts longer.
 - **Agents keep to themselves.** With an `agent_id`, `learn` reads the memories shared by
   all the user's agents but doesn't change them.
@@ -350,13 +352,7 @@ All of this was tested with scripted stand-ins for the model, not with a live on
 `memorbit-mcp` gives Claude Code, Cursor and other tools that support
 [MCP](https://modelcontextprotocol.io) a memory that lasts between sessions. It
 runs on your machine and keeps everything in `~/.memorbit/memory.db`. Install it
-as a command with [uv](https://docs.astral.sh/uv/):
-
-```sh
-uv tool install "memorbit[mcp]"
-```
-
-Until the first release is on PyPI, this builds it from the code instead, which
+as a command with [uv](https://docs.astral.sh/uv/). This builds it from the code, which
 needs [Rust](https://rustup.rs):
 
 ```sh
@@ -406,7 +402,7 @@ goes to the model you use, like the rest of your conversation.
 
 | Setting | Or variable | Meaning |
 | --- | --- | --- |
-| `--store` | `MEMORBIT_STORE` | another SQLite file, or a database URL from [Storage](#storage) |
+| `--store` | `MEMORBIT_STORE` | another SQLite file, or a database URL from [Storage](https://github.com/academy51/memorbit#storage) |
 | `--user` | `MEMORBIT_USER` | whose memories to use. Required with a database URL. The model can't change it |
 | `--agent` | `MEMORBIT_AGENT` | keep new memories to one project or agent. It still reads the shared ones |
 
@@ -709,7 +705,9 @@ let found = memory.search("Any peanuts in this?", &sam, 5)?;
   none.
 - Word search has no stemming ("dogs" does not match "dog"), ignores common
   English words, and does not split Chinese, Japanese or Thai into words.
-- The balance between word and meaning scores is a starting guess, not tuned.
+- The balance between word and meaning scores is a starting guess, not tuned. See
+  [how well search does](https://github.com/academy51/memorbit/blob/main/docs/quality.md)
+  on a public benchmark.
 - `learn` depends on your model, and was tried with only one, on a few short
   conversations. Its check for secrets knows English words and common key formats.
 - Nothing deletes expired memories until you call `forget_expired`.

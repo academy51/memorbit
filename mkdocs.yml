@@ -38,6 +38,7 @@ nav:
       - rust.md
   - Reference:
       - reference.md
+      - quality.md
   - Project:
       - contributing.md
       - changelog.md

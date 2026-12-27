@@ -41,6 +41,7 @@ By contributing, you agree that your work is shared under the
 | `python/` | the Python package on top of it |
 | `supabase/` | database migrations for Supabase apps |
 | `tests/` | Python tests; most run once for every backend |
+| `benchmarks/` | search quality measurements |
 | `docs/` | the documentation website |
 
 ## Rules the code keeps
@@ -63,3 +64,7 @@ Most pages include parts of `README.md`, between comments such as
 pip install -r docs/requirements.txt
 zensical serve
 ```
+
+If you change how search ranks results, run the
+[benchmark](https://github.com/academy51/memorbit/blob/main/benchmarks/README.md) before
+and after, and put both results in the pull request.
