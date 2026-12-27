@@ -30,7 +30,7 @@ jobs:
       - run: >-
           pip install mypy typing_extensions
           ".[langchain,langgraph,a2a,mcp,strands,google-adk,llama-index,agent-framework,crewai,
-          elasticsearch,opensearch]"
+          elasticsearch,opensearch,dynamodb]"
       - run: mypy --strict python/memorbit
 
   # Every agent framework together. Some of them need Python 3.11 to 3.13.
@@ -168,9 +168,13 @@ jobs:
         options: >-
           --health-cmd "curl -sf http://localhost:9200/_cluster/health" --health-interval 5s
           --health-timeout 5s --health-retries 30
+      dynamodb:
+        image: amazon/dynamodb-local:3.3.0
+        ports: ["8000:8000"]
     env:
       MEMORBIT_TEST_ELASTICSEARCH: http://127.0.0.1:9200
       MEMORBIT_TEST_OPENSEARCH: http://127.0.0.1:9201
+      MEMORBIT_TEST_DYNAMODB: http://127.0.0.1:8000
     steps:
       - uses: actions/checkout@v7
         with:
@@ -179,5 +183,5 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
-      - run: pip install pytest ".[elasticsearch,opensearch]"
+      - run: pip install pytest ".[elasticsearch,opensearch,dynamodb]"
       - run: python -m pytest -rs tests/test_cloud_stores.py tests/test_all_backends.py

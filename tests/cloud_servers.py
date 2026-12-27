@@ -74,7 +74,40 @@ class OpenSearchServer(Server):
         self.client.indices.delete(index=f"{place},{place}_embedding", ignore_unavailable=True)
 
 
+class DynamoDBServer(Server):
+    variable = "MEMORBIT_TEST_DYNAMODB"
+    too_big = 500_000
+
+    def __init__(self):
+        super().__init__()
+        import boto3
+
+        # Amazon's local version takes any region and credentials.
+        self.client = boto3.client(
+            "dynamodb",
+            endpoint_url=self.url,
+            region_name="us-east-1",
+            aws_access_key_id="test",
+            aws_secret_access_key="test",
+        )
+
+    def open(self, place, create=True):
+        from memorbit.dynamodb import DynamoDBStore
+
+        return DynamoDBStore(place, client=self.client, create_table=create)
+
+    def everything(self, place):
+        return self.client.scan(TableName=place, ConsistentRead=True)["Items"]
+
+    def drop(self, place):
+        try:
+            self.client.delete_table(TableName=place)
+        except self.client.exceptions.ResourceNotFoundException:
+            pass
+
+
 CLOUD_SERVERS = {
     "elasticsearch": ElasticsearchServer,
     "opensearch": OpenSearchServer,
+    "dynamodb": DynamoDBServer,
 }

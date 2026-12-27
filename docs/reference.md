@@ -22,6 +22,7 @@
 ::: memorbit.MongoDBStore
 ::: memorbit.elasticsearch.ElasticsearchStore
 ::: memorbit.opensearch.OpenSearchStore
+::: memorbit.dynamodb.DynamoDBStore
 
 ## Your own storage
 

@@ -464,6 +464,7 @@ versions keep their own message, and forgetting a memory deletes it.
 | Redis, Valkey | `RedisStore("redis://:password@host:6379/0")` | servers that already run Redis |
 | MongoDB | `MongoDBStore("mongodb://user:password@host:27017/database")` | servers and several processes |
 | Elasticsearch, OpenSearch | `ElasticsearchStore(client)`, `OpenSearchStore(client)` | many memories per user |
+| Amazon DynamoDB | `DynamoDBStore("memorbit")` | apps on AWS, without a server to run |
 
 **Supabase** is Postgres, so pass the connection string from your project's
 Connect dialog to `PostgresStore`.
@@ -529,7 +530,7 @@ replica set.
 
 These work from Python only. Each needs its database's own client library, which
 memorbit alone doesn't install. You set up the client yourself, so every way to sign
-in works. Errors are the client's own.
+in works, and DynamoDB can do without. Errors are the client's own.
 
 **Elasticsearch** 8.12 or newer: `pip install "memorbit[elasticsearch]"`. Install a
 client with the same major version as your server, for example `"elasticsearch<9"`.
@@ -569,6 +570,25 @@ store = OpenSearchStore(OpenSearch(
 These were tested on single local servers, Elasticsearch 8.12 and 9.2 and OpenSearch
 2.9 and 3.3, without sign-in. They were not yet tried on Elastic Cloud, Amazon
 OpenSearch Service or a cluster.
+
+**Amazon DynamoDB**: `pip install "memorbit[dynamodb]"`.
+
+```python
+from memorbit.dynamodb import DynamoDBStore
+
+store = DynamoDBStore("memorbit")  # uses your usual AWS region and credentials
+```
+
+- The store creates the table with on-demand billing if it is missing. If your role
+  may not, pass `create_table=False`. The table needs the text keys `pk` and `sk`, and
+  a local secondary index `by_created_at` on the number `created_at` that includes
+  `agent_id`.
+- Every read is strongly consistent, so a new memory is found right away.
+- A search reads all memories in scope, and AWS bills for each read.
+- One version of a memory can have 400 KB, and one user 10 GB. Beyond that, saving
+  raises an error.
+
+This was tested on Amazon's local version of DynamoDB, and not yet on AWS itself.
 
 ### When a new version changes the tables
 
@@ -648,7 +668,7 @@ let found = memory.search("Any peanuts in this?", &sam, 5)?;
 ```sh
 python -m venv .venv && . .venv/bin/activate
 pip install maturin pytest 'psycopg[binary]' 'pymysql[rsa]' redis pymongo
-pip install elasticsearch opensearch-py
+pip install elasticsearch opensearch-py boto3
 pip install langchain langgraph 'a2a-sdk[http-server]' mcp  # for the agent tests
 pip install strands-agents google-adk llama-index-core agent-framework-core crewai  # Python 3.11 to 3.13
 maturin develop && pytest   # every backend, from Python
@@ -666,6 +686,7 @@ export MEMORBIT_TEST_REDIS=redis://127.0.0.1:6379/0
 export MEMORBIT_TEST_MONGODB=mongodb://127.0.0.1:27017/test
 export MEMORBIT_TEST_ELASTICSEARCH=http://127.0.0.1:9200
 export MEMORBIT_TEST_OPENSEARCH=http://127.0.0.1:9201
+export MEMORBIT_TEST_DYNAMODB=http://127.0.0.1:8000
 ```
 <!-- --8<-- [end:tests] -->
 
