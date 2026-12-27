@@ -27,6 +27,7 @@ nav:
       - python.md
       - chat-agent.md
   - Guides:
+      - async.md
       - frameworks.md
       - storage.md
       - supabase.md

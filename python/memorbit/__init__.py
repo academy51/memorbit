@@ -1,3 +1,4 @@
+from ._async import AsyncMemory
 from ._core import (
     Changes,
     InMemoryStore,
@@ -14,6 +15,7 @@ from ._custom import CustomStore
 from ._models import EmbeddingModel, Record, Revision, Scope, SearchResult
 
 __all__ = [
+    "AsyncMemory",
     "Changes",
     "CustomStore",
     "EmbeddingModel",

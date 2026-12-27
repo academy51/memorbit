@@ -103,6 +103,28 @@ def reply(self, text):
 Run it, say "My dog is called Rex", quit, run it again and ask "What is my dog called?".
 <!-- --8<-- [end:chat-agent] -->
 
+## Use it from async code
+
+<!-- --8<-- [start:async] -->
+`AsyncMemory` has the same methods, and you await each one. Use it in FastAPI and
+other async servers, where a blocking call would hold up every other request:
+
+```python
+from memorbit import AsyncMemory, PostgresStore
+
+memory = AsyncMemory(PostgresStore("postgresql://..."), embedder=embed)
+
+async def recall(text: str, user_id: str) -> list[str]:
+    found = await memory.search(text, user_id=user_id)
+    return [result.record.text for result in found]
+```
+
+- Create it once, when your app starts. Opening a database store blocks.
+- `embed` may be a normal or an async function.
+- The work runs on up to 16 threads. Change that with `max_threads`.
+- Cancelling a call stops the wait, but the change may still be saved.
+<!-- --8<-- [end:async] -->
+
 ## Use it with agent frameworks
 
 <!-- --8<-- [start:frameworks] -->
@@ -324,7 +346,7 @@ let found = memory.search("Any peanuts in this?", &sam, 5)?;
   expires old memories. You decide when a new fact replaces an old one, by
   calling `update`.
 - You can read one memory's history, but not search as of a past date.
-- Calls are synchronous. Python threads can run at the same time as a call.
+- `AsyncMemory` runs the blocking calls on threads. Rust has only blocking calls.
 <!-- --8<-- [end:limits] -->
 
 ## Tests
