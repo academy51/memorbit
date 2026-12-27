@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from hashlib import sha256
 from typing import Any
 
@@ -23,6 +24,7 @@ from ._versioned import (
     read_replaced,
     read_version,
     to_micros,
+    utc_now,
     version_fields,
 )
 
@@ -41,7 +43,9 @@ _REFUSED = {400, 413}  # Certainly not saved, for example because it is too big.
 # Index only what the queries use. Indexing long texts would cost extra.
 _INDEXING = {
     "indexingMode": "consistent",
-    "includedPaths": [{"path": f"/{name}/?"} for name in ("kind", "agent_id", "created_at", "of")],
+    "includedPaths": [
+        {"path": f"/{name}/?"} for name in ("kind", "agent_id", "created_at", "expires_at", "of")
+    ],
     "excludedPaths": [{"path": "/*"}],
 }
 
@@ -106,8 +110,10 @@ class CosmosDBStore(VersionedStore):
             scope.user_id,
             "SELECT * FROM c WHERE c.kind = 'memory'"
             " AND (IS_NULL(c.agent_id) OR c.agent_id = @agent)"
+            " AND (IS_NULL(c.expires_at) OR c.expires_at > @now)"
             " ORDER BY c.created_at DESC" + (" OFFSET 0 LIMIT @limit" if limit else ""),
             agent=scope.agent_id,
+            now=to_micros(utc_now()),
             limit=min(limit or 0, 2**31 - 1),
         )
         return newest_first([_to_record(item) for item in items])
@@ -120,6 +126,17 @@ class CosmosDBStore(VersionedStore):
             agent=agent_id,
         )
         return sum(self.delete(item["id"], Scope(user_id, item["agent_id"])) for item in items)
+
+    def delete_expired(self, now: datetime) -> int:
+        items = self._container.query_items(
+            "SELECT c.id, c.user_id, c.agent_id FROM c WHERE c.expires_at <= @now",
+            parameters=[{"name": "@now", "value": to_micros(now)}],
+            enable_cross_partition_query=True,
+        )
+        return sum(
+            self._delete_if_expired(item["id"], Scope(item["user_id"], item["agent_id"]), now)
+            for item in list(items)
+        )
 
     def register_embedding(self, model: EmbeddingModel) -> EmbeddingModel:
         ours = {"partition": _EMBEDDING, "id": _EMBEDDING, "name": model.name}
@@ -216,6 +233,7 @@ def _to_item(record: Record) -> dict[str, Any]:
         "user_id": record.user_id,
         "agent_id": record.agent_id,
         "created_at": to_micros(record.created_at),
+        "expires_at": record.expires_at and to_micros(record.expires_at),
         **version_fields(record),
     }
 
@@ -237,4 +255,5 @@ def _to_record(item: dict[str, Any]) -> Record:
         user_id=item["user_id"],
         agent_id=item["agent_id"],
         created_at=from_micros(item["created_at"]),
+        expires_at=item["expires_at"],
     )

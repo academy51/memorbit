@@ -53,7 +53,7 @@ class VersionedStore(CustomStore):
         """Delete a record with its versions. Return False if it has changed."""
 
     def get(self, id: str, scope: Scope) -> Record | None:
-        found = self._find(id, scope)
+        found = self._find_lasting(id, scope)
         return found.record if found else None
 
     def history(self, id: str, scope: Scope) -> list[Record]:
@@ -61,7 +61,7 @@ class VersionedStore(CustomStore):
         return [found.record, *self._replaced(found)] if found else []
 
     def update(self, id: str, scope: Scope, changes: Changes) -> Record | None:
-        while found := self._find(id, scope):
+        while found := self._find_lasting(id, scope):
             revision = found.record.revise(changes)
             if self._save(found, revision):
                 return revision.current
@@ -75,6 +75,18 @@ class VersionedStore(CustomStore):
             _pause()
         return False
 
+    def _delete_if_expired(self, id: str, scope: Scope, now: datetime) -> bool:
+        # What an index said may be out of date, so look at the record itself.
+        while (found := self._find(id, scope)) and is_expired(found.record, now):
+            if self._remove(found):
+                return True
+            _pause()
+        return False
+
+    def _find_lasting(self, id: str, scope: Scope) -> Current | None:
+        found = self._find(id, scope)
+        return found if found and not is_expired(found.record, utc_now()) else None
+
     def _find(self, id: str, scope: Scope) -> Current | None:
         # Every saved id is a UUID without hyphens. Others can't exist, and may
         # hold characters that mean something in a database's address or key.
@@ -83,6 +95,14 @@ class VersionedStore(CustomStore):
 
 def _pause() -> None:
     time.sleep(random.uniform(0, 0.02))
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def is_expired(record: Record, now: datetime) -> bool:
+    return record.expires_at is not None and record.expires_at <= now
 
 
 def newest_first(records: list[Record]) -> list[Record]:
@@ -105,7 +125,13 @@ def version_fields(record: Record) -> dict[str, Any]:
 
 
 def read_version(
-    fields: dict[str, Any], *, id: str, user_id: str, agent_id: str | None, created_at: datetime
+    fields: dict[str, Any],
+    *,
+    id: str,
+    user_id: str,
+    agent_id: str | None,
+    created_at: datetime,
+    expires_at: Any = None,
 ) -> Record:
     embedding, valid_to = fields.get("embedding"), fields.get("valid_to")
     return Record(
@@ -121,6 +147,7 @@ def read_version(
         version=int(fields["version"]),
         valid_from=from_micros(fields["valid_from"]),
         valid_to=None if valid_to is None else from_micros(valid_to),
+        expires_at=None if expires_at is None else from_micros(expires_at),
     )
 
 

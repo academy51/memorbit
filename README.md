@@ -582,9 +582,9 @@ store = DynamoDBStore("memorbit")  # uses your usual AWS region and credentials
 
 - The store creates the table with on-demand billing if it is missing. If your role
   may not, pass `create_table=False`. The table needs the text keys `pk` and `sk`, and
-  a local secondary index `by_created_at` on the number `created_at` that includes
-  `agent_id`.
-- Every read is strongly consistent, so a new memory is found right away.
+  two indexes, so the easiest way is to let the store create it once as a role that may.
+- Every read is strongly consistent, so a new memory is found right away. Only
+  `forget_expired` may miss memories saved in the last moments, until its next run.
 - A search reads all memories in scope, and AWS bills for each read.
 - One version of a memory can have 400 KB, and one user 10 GB. Beyond that, saving
   raises an error.

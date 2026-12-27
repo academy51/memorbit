@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import abstractmethod
+from datetime import datetime
 from typing import Any
 
 from ._core import rank_records
@@ -15,6 +16,7 @@ from ._versioned import (
     read_replaced,
     read_version,
     to_micros,
+    utc_now,
     version_fields,
 )
 
@@ -40,6 +42,7 @@ _PROPERTIES = {
     "version": _LONG,
     "valid_from": _LONG,
     "valid_to": _LONG,
+    "expires_at": _LONG,
     "history": {"type": "object", "enabled": False},
 }
 _PAGE = 1000
@@ -114,7 +117,7 @@ class SearchEngineStore(VersionedStore):
     def recent(self, scope: Scope, limit: int | None) -> list[Record]:
         records: list[Record] = []
         body: dict[str, Any] = {
-            "query": _in_scope(scope),
+            "query": _visible(scope),
             "sort": [{"created_at": "desc"}, {"id": "desc"}],
         }
         while limit is None or len(records) < limit:
@@ -130,6 +133,12 @@ class SearchEngineStore(VersionedStore):
         filters = [{"term": {"user_id": user_id}}]
         if agent_id is not None:
             filters.append({"term": {"agent_id": agent_id}})
+        return self._delete_where({"bool": {"filter": filters}})
+
+    def delete_expired(self, now: datetime) -> int:
+        return self._delete_where(_expired_by(now))
+
+    def _delete_where(self, query: dict[str, Any]) -> int:
         deleted = 0
         while True:
             # Deleting starts with a search, so show it every change first.
@@ -138,7 +147,7 @@ class SearchEngineStore(VersionedStore):
                 "POST",
                 f"/{self._index}/_delete_by_query",
                 params={"conflicts": "proceed", "refresh": "true"},
-                body={"query": {"bool": {"filter": filters}}},
+                body={"query": query},
             )
             deleted += answer["deleted"]
             if answer["failures"] or answer["timed_out"]:
@@ -168,12 +177,12 @@ class SearchEngineStore(VersionedStore):
     ) -> list[SearchResult]:
         """Let the index pick candidates, then rank those as the other stores do."""
         count = min(max(limit, _CANDIDATES), _MOST_RESULTS)
-        in_scope = _in_scope(scope)
-        words = {"bool": {"must": {"match": {"text": query}}, "filter": in_scope}}
+        visible = _visible(scope)
+        words = {"bool": {"must": {"match": {"text": query}}, "filter": visible}}
         hits = self._hits({"query": words, "size": count})
         if embedding and any(embedding):
             hits += self._hits(
-                {**self._vector_search(embedding, count, in_scope), "size": count}
+                {**self._vector_search(embedding, count, visible), "size": count}
             )
         found = {hit["_id"]: _to_record(hit["_source"]) for hit in hits}
         return rank_records(newest_first(list(found.values())), query, embedding, limit)
@@ -231,18 +240,24 @@ class SearchEngineStore(VersionedStore):
     def _fields(self, record: Record) -> dict[str, Any]:
         # A vector of zeros has no direction, and the index refuses it.
         vector = record.embedding if record.embedding and any(record.embedding) else None
-        return {**version_fields(record), "vector": vector}
+        expires_at = record.expires_at and to_micros(record.expires_at)
+        return {**version_fields(record), "expires_at": expires_at, "vector": vector}
 
 
-def _in_scope(scope: Scope) -> dict[str, Any]:
+def _visible(scope: Scope) -> dict[str, Any]:
     agents: list[dict[str, Any]] = [{"bool": {"must_not": {"exists": {"field": "agent_id"}}}}]
     if scope.agent_id is not None:
         agents.append({"term": {"agent_id": scope.agent_id}})
     return {
         "bool": {
             "filter": [{"term": {"user_id": scope.user_id}}, {"bool": {"should": agents}}],
+            "must_not": _expired_by(utc_now()),
         }
     }
+
+
+def _expired_by(now: datetime) -> dict[str, Any]:
+    return {"range": {"expires_at": {"lte": to_micros(now)}}}
 
 
 def _to_record(source: dict[str, Any]) -> Record:
@@ -252,4 +267,5 @@ def _to_record(source: dict[str, Any]) -> Record:
         user_id=source["user_id"],
         agent_id=source["agent_id"],
         created_at=from_micros(source["created_at"]),
+        expires_at=source.get("expires_at"),
     )

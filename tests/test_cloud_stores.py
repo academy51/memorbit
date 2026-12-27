@@ -4,6 +4,8 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 import pytest
 from cloud_servers import CLOUD_SERVERS
@@ -72,6 +74,42 @@ def test_forgetting_leaves_nothing_behind(server, place, memory):
     assert server.everything(place)
     assert memory.forget(added.id, user_id="u1", agent_id="a1")
     assert memory.forget_user(user_id="u1") == 1
+    assert server.everything(place) == []
+
+
+def test_expired_memories_are_hidden_and_then_deleted(server, place, store, memory):
+    def add(text, end, **scope):
+        """A memory with one old version, saved with an end that may have passed."""
+        added = memory.add("tea, at first", **scope)
+        memory.update(added.id, text=text, **scope)
+        record = replace(memory.get(added.id, **scope), id=uuid4().hex, expires_at=end)
+        memory.forget(added.id, **scope)
+        store.insert(record)
+        return record
+
+    now = datetime.now(timezone.utc)
+    mine = {"user_id": "u1", "agent_id": "a1"}
+    kept = add("tea for good", None, **mine)
+    later = add("tea this year", now + timedelta(days=30), **mine)
+    over = [add("tea tea", now - timedelta(seconds=i), user_id="u1", agent_id="a1") for i in range(20)]
+    over += [add("tea", now - timedelta(days=1), user_id=f"other{i}") for i in range(20)]
+
+    assert memory.get(over[0].id, **mine) is None
+    assert memory.update(over[0].id, text="x", **mine) is None
+    assert memory.history(over[0].id, **mine)[0] == over[0]
+    assert memory.recent(**mine) == memory.recent(limit=5, **mine) == [later, kept]
+    assert memory.recent(limit=1, **mine) == [later]
+    assert {r.record.id for r in memory.search("tea", limit=2, **mine)} == {kept.id, later.id}
+
+    # Forgetting still reaches them, and an extended one is not expired.
+    assert memory.forget(over[0].id, **mine)
+    memory.update(later.id, expires_at=now + timedelta(days=60), **mine)
+    assert memory.forget_expired() == 39
+    assert memory.forget_expired() == 0
+    assert len(memory.recent(**mine)) == 2
+    assert memory.update(later.id, expires_at=None, **mine).expires_at is None
+    assert store.delete_expired(now + timedelta(days=90)) == 0
+    assert memory.forget_user(user_id="u1") == 2
     assert server.everything(place) == []
 
 

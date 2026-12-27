@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import datetime
 from itertools import islice
 from typing import Any
 
@@ -19,6 +20,7 @@ from ._versioned import (
     read_replaced,
     read_version,
     to_micros,
+    utc_now,
     version_fields,
 )
 
@@ -32,10 +34,15 @@ __all__ = ["DynamoDBStore"]
 #   embedding       embedding               the embedding model
 # Only current memories have created_at, so only they are in the index by time.
 #
+# Those that expire also have "expiring", the first digit of their id. The index on
+# it finds them without reading the whole table. A single value for all of them would
+# send every write to the same place in AWS's storage.
+#
 # "revision" goes up with every change, so that an update can tell whether the
 # item is still the one it was worked out from.
 
 _BY_TIME = "by_created_at"
+_BY_EXPIRY = "by_expires_at"
 _EMBEDDING = {"pk": "embedding", "sk": "embedding"}
 _NEW = {"ConditionExpression": "attribute_not_exists(pk)"}
 _BUSY = {"ConditionalCheckFailed", "TransactionConflict"}
@@ -74,15 +81,27 @@ class DynamoDBStore(VersionedStore):
                         {"AttributeName": "pk", "AttributeType": "S"},
                         {"AttributeName": "sk", "AttributeType": "S"},
                         {"AttributeName": "created_at", "AttributeType": "N"},
+                        {"AttributeName": "expiring", "AttributeType": "S"},
+                        {"AttributeName": "expires_at", "AttributeType": "N"},
                     ],
-                    KeySchema=_keys("sk"),
+                    KeySchema=_keys("pk", "sk"),
                     LocalSecondaryIndexes=[
                         {
                             "IndexName": _BY_TIME,
-                            "KeySchema": _keys("created_at"),
+                            "KeySchema": _keys("pk", "created_at"),
                             "Projection": {
                                 "ProjectionType": "INCLUDE",
-                                "NonKeyAttributes": ["agent_id"],
+                                "NonKeyAttributes": ["agent_id", "expires_at"],
+                            },
+                        }
+                    ],
+                    GlobalSecondaryIndexes=[
+                        {
+                            "IndexName": _BY_EXPIRY,
+                            "KeySchema": _keys("expiring", "expires_at"),
+                            "Projection": {
+                                "ProjectionType": "INCLUDE",
+                                "NonKeyAttributes": ["id", "user_id", "agent_id"],
                             },
                         }
                     ],
@@ -106,8 +125,10 @@ class DynamoDBStore(VersionedStore):
         # to stop early.
         found = self._memories(
             scope.user_id,
-            "attribute_not_exists(agent_id) OR agent_id = :agent",
-            scope.agent_id or "",  # No agent has an empty name.
+            "(attribute_not_exists(agent_id) OR agent_id = :agent)"
+            " AND (attribute_not_exists(expires_at) OR expires_at > :now)",
+            # No agent has an empty name.
+            {":agent": scope.agent_id or "", ":now": to_micros(utc_now())},
             limit,
         )
         return newest_first([_to_record(item) for item in islice(found, limit)])
@@ -116,11 +137,28 @@ class DynamoDBStore(VersionedStore):
         filter = None if agent_id is None else "agent_id = :agent"
         return sum(
             self.delete(item["id"], Scope(user_id, item.get("agent_id")))
-            for item in self._memories(user_id, filter, agent_id)
+            for item in self._memories(user_id, filter, {":agent": agent_id})
+        )
+
+    def delete_expired(self, now: datetime) -> int:
+        return sum(
+            self._delete_if_expired(item["id"], Scope(item["user_id"], item.get("agent_id")), now)
+            for digit in "0123456789abcdef"
+            for item in self._pages(
+                {
+                    "IndexName": _BY_EXPIRY,
+                    "KeyConditionExpression": "expiring = :digit AND expires_at <= :now",
+                    "ExpressionAttributeValues": _dump({":digit": digit, ":now": to_micros(now)}),
+                }
+            )
         )
 
     def _memories(
-        self, user_id: str, filter: str | None, agent_id: str | None, limit: int | None = None
+        self,
+        user_id: str,
+        filter: str | None,
+        values: dict[str, Any],
+        limit: int | None = None,
     ) -> Iterator[dict[str, Any]]:
         options: dict[str, Any] = {}
         if filter is not None:
@@ -128,7 +166,7 @@ class DynamoDBStore(VersionedStore):
         if limit is not None:
             options.update(IndexName=_BY_TIME, Select="ALL_ATTRIBUTES", Limit=min(limit, 1000))
         prefix = "memory#" if limit is None else None
-        return self._query(_user_key(user_id), prefix, options, {":agent": agent_id})
+        return self._query(_user_key(user_id), prefix, options, values)
 
     def register_embedding(self, model: EmbeddingModel) -> EmbeddingModel:
         ours = {**_EMBEDDING, "name": model.name, "dimensions": model.dimensions}
@@ -201,10 +239,9 @@ class DynamoDBStore(VersionedStore):
         options: dict[str, Any] | None = None,
         values: dict[str, Any] | None = None,
     ) -> Iterator[dict[str, Any]]:
-        """Read one partition, highest sort key first, page by page."""
+        """Read one partition, highest sort key first."""
         condition = "pk = :pk" if prefix is None else "pk = :pk AND begins_with(sk, :prefix)"
         request = {
-            "TableName": self._table,
             "KeyConditionExpression": condition,
             "ExpressionAttributeValues": _dump(
                 {":pk": partition, ":prefix": prefix, **(values or {})}
@@ -213,6 +250,10 @@ class DynamoDBStore(VersionedStore):
             "ScanIndexForward": False,
             **(options or {}),
         }
+        return self._pages(request)
+
+    def _pages(self, request: dict[str, Any]) -> Iterator[dict[str, Any]]:
+        request = {"TableName": self._table, **request}
         while True:
             answer = self._client.query(**request)
             yield from map(_load, answer["Items"])
@@ -221,9 +262,9 @@ class DynamoDBStore(VersionedStore):
             request["ExclusiveStartKey"] = answer["LastEvaluatedKey"]
 
 
-def _keys(sort: str) -> list[dict[str, str]]:
+def _keys(partition: str, sort: str) -> list[dict[str, str]]:
     return [
-        {"AttributeName": "pk", "KeyType": "HASH"},
+        {"AttributeName": partition, "KeyType": "HASH"},
         {"AttributeName": sort, "KeyType": "RANGE"},
     ]
 
@@ -257,6 +298,8 @@ def _to_item(record: Record, revision: int) -> dict[str, Any]:
         "agent_id": record.agent_id,
         "created_at": to_micros(record.created_at),
         "revision": revision,
+        "expires_at": record.expires_at and to_micros(record.expires_at),
+        "expiring": record.id[0] if record.expires_at else None,
         **version_fields(record),
     }
 
@@ -274,6 +317,7 @@ def _to_record(item: dict[str, Any]) -> Record:
         user_id=item["user_id"],
         agent_id=item.get("agent_id"),
         created_at=from_micros(item["created_at"]),
+        expires_at=item.get("expires_at"),
     )
 
 
