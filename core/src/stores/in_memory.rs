@@ -1,91 +1,166 @@
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
-use crate::{Changes, EmbeddingModel, Error, Record, Result, Scope, Store};
+use crate::ranking::{Bm25, combine, cosine, count_words, query_words};
+use crate::{Changes, EmbeddingModel, Error, Record, Result, Scope, SearchResult, Store};
 
 /// Keeps memories in a map. They are gone when the process ends.
 #[derive(Default)]
 pub struct InMemoryStore {
-    entries: Mutex<HashMap<String, Entry>>,
+    contents: Mutex<Contents>,
     embedding: OnceLock<EmbeddingModel>,
+}
+
+#[derive(Default)]
+struct Contents {
+    entries: HashMap<String, Entry>,
+    /// The ids of each user's records.
+    users: HashMap<String, HashSet<String>>,
 }
 
 struct Entry {
     current: Record,
     /// Oldest first.
     replaced: Vec<Record>,
+    /// How often each word is in the current text, and how many there are.
+    words: (HashMap<String, u32>, u32),
+}
+
+impl Contents {
+    fn get(&self, id: &str, scope: &Scope) -> Option<&Entry> {
+        self.entries.get(id).filter(|entry| scope.contains(&entry.current))
+    }
+
+    fn in_scope(&self, scope: &Scope) -> impl Iterator<Item = &Entry> {
+        let ids = self.users.get(&scope.user_id).into_iter().flatten();
+        ids.filter_map(|id| self.get(id, scope))
+    }
+
+    fn remove(&mut self, id: &str) {
+        let Some(entry) = self.entries.remove(id) else { return };
+        let user_id = &entry.current.user_id;
+        if let Some(ids) = self.users.get_mut(user_id) {
+            ids.remove(id);
+            if ids.is_empty() {
+                self.users.remove(user_id);
+            }
+        }
+    }
 }
 
 impl InMemoryStore {
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, Entry>> {
-        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, Contents> {
+        self.contents.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl Store for InMemoryStore {
     fn insert(&self, record: &Record) -> Result<()> {
-        let entry = Entry { current: record.clone(), replaced: Vec::new() };
-        let mut entries = self.lock();
-        if entries.contains_key(&record.id) {
+        let words = count_words(&record.text);
+        let entry = Entry { current: record.clone(), replaced: Vec::new(), words };
+        let mut contents = self.lock();
+        if contents.entries.contains_key(&record.id) {
             return Err(Error::storage("a memory with this id already exists"));
         }
-        entries.insert(record.id.clone(), entry);
+        contents.users.entry(record.user_id.clone()).or_default().insert(record.id.clone());
+        contents.entries.insert(record.id.clone(), entry);
         Ok(())
     }
 
     fn get(&self, id: &str, scope: &Scope) -> Result<Option<Record>> {
-        let entries = self.lock();
-        Ok(entries.get(id).map(|e| &e.current).filter(|r| scope.contains(r)).cloned())
+        Ok(self.lock().get(id, scope).map(|entry| entry.current.clone()))
     }
 
     fn recent(&self, scope: &Scope, limit: Option<usize>) -> Result<Vec<Record>> {
-        let entries = self.lock();
-        let mut found: Vec<_> =
-            entries.values().map(|e| &e.current).filter(|r| scope.contains(r)).collect();
+        let contents = self.lock();
+        let mut found: Vec<_> = contents.in_scope(scope).map(|entry| &entry.current).collect();
         found.sort_by_key(|record| Reverse((record.created_at, &record.id)));
         Ok(found.into_iter().take(limit.unwrap_or(usize::MAX)).cloned().collect())
     }
 
     fn history(&self, id: &str, scope: &Scope) -> Result<Vec<Record>> {
-        let entries = self.lock();
-        let Some(entry) = entries.get(id).filter(|e| scope.contains(&e.current)) else {
-            return Ok(Vec::new());
-        };
+        let contents = self.lock();
+        let Some(entry) = contents.get(id, scope) else { return Ok(Vec::new()) };
         Ok(std::iter::once(&entry.current).chain(entry.replaced.iter().rev()).cloned().collect())
     }
 
     fn update(&self, id: &str, scope: &Scope, changes: &Changes) -> Result<Option<Record>> {
-        let mut entries = self.lock();
-        let Some(entry) = entries.get_mut(id).filter(|e| scope.contains(&e.current)) else {
-            return Ok(None);
-        };
+        let mut contents = self.lock();
+        let entry = contents.entries.get_mut(id).filter(|entry| scope.contains(&entry.current));
+        let Some(entry) = entry else { return Ok(None) };
         let revision = entry.current.clone().revise(changes);
         entry.replaced.extend(revision.replaced);
         entry.current = revision.current;
+        if changes.text.is_some() {
+            entry.words = count_words(&entry.current.text);
+        }
         Ok(Some(entry.current.clone()))
     }
 
     fn delete(&self, id: &str, scope: &Scope) -> Result<bool> {
-        let mut entries = self.lock();
-        let visible = entries.get(id).is_some_and(|e| scope.contains(&e.current));
+        let mut contents = self.lock();
+        let visible = contents.get(id, scope).is_some();
         if visible {
-            entries.remove(id);
+            contents.remove(id);
         }
         Ok(visible)
     }
 
     fn delete_all(&self, user_id: &str, agent_id: Option<&str>) -> Result<u64> {
-        let mut entries = self.lock();
-        let before = entries.len();
-        entries.retain(|_, entry| {
-            entry.current.user_id != user_id
-                || agent_id.is_some_and(|agent| entry.current.agent_id.as_deref() != Some(agent))
-        });
-        Ok((before - entries.len()) as u64)
+        let mut contents = self.lock();
+        let mut ids: Vec<_> = contents.users.get(user_id).into_iter().flatten().cloned().collect();
+        if agent_id.is_some() {
+            ids.retain(|id| contents.entries[id].current.agent_id.as_deref() == agent_id);
+        }
+        ids.iter().for_each(|id| contents.remove(id));
+        Ok(ids.len() as u64)
     }
 
     fn register_embedding(&self, model: &EmbeddingModel) -> Result<EmbeddingModel> {
         Ok(self.embedding.get_or_init(|| model.clone()).clone())
+    }
+
+    fn search(
+        &self,
+        scope: &Scope,
+        query: &str,
+        embedding: Option<&[f32]>,
+        limit: usize,
+    ) -> Result<Vec<SearchResult>> {
+        let contents = self.lock();
+        let entries: Vec<_> = contents.in_scope(scope).collect();
+        let bm25 = Bm25::new(entries.len(), entries.iter().map(|e| u64::from(e.words.1)).sum());
+        let mut keyword = vec![0.0; entries.len()];
+        for word in query_words(query) {
+            let (places, hits): (Vec<_>, Vec<_>) = entries
+                .iter()
+                .enumerate()
+                .filter_map(|(i, entry)| Some((i, (*entry.words.0.get(&word)?, entry.words.1))))
+                .unzip();
+            for (i, gain) in places.into_iter().zip(bm25.score(hits.into_iter())) {
+                keyword[i] += gain;
+            }
+        }
+        let best = keyword.iter().copied().fold(f64::MIN_POSITIVE, f64::max);
+        let mut scored: Vec<_> = entries
+            .into_iter()
+            .zip(keyword)
+            .map(|(Entry { current, .. }, keyword)| {
+                let theirs = current.embedding.as_deref();
+                let similarity =
+                    embedding.map(|ours| theirs.map_or(0.0, |theirs| cosine(ours, theirs)));
+                (combine(similarity, keyword / best), current)
+            })
+            .filter(|&(score, _)| score > 0.0)
+            .collect();
+        scored.sort_unstable_by(|(a_score, a), (b_score, b)| {
+            let newest_first = (b.created_at, &b.id).cmp(&(a.created_at, &a.id));
+            b_score.total_cmp(a_score).then(newest_first)
+        });
+        scored.truncate(limit);
+        let result =
+            |(score, record): (f64, &Record)| SearchResult { record: record.clone(), score };
+        Ok(scored.into_iter().map(result).collect())
     }
 }

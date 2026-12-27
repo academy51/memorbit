@@ -388,6 +388,10 @@ To let signed-in users read and search their own memories from your app, add the
 This was tested on Postgres 16 set up like Supabase, and not yet on a real
 Supabase project or through a pooler.
 
+**Postgres** needs version 14 or newer. If the database has pgvector, `PostgresStore`
+uses it to compare vectors, and works without it too. Change the text of a memory with
+`update`, not with SQL, or searches will not see the new words.
+
 **MySQL** needs version 8.0.17 or newer. **MariaDB** uses the same `MySQLStore`
 and a URL that also starts with `mysql://`.
 
@@ -432,6 +436,8 @@ replica set.
 SQLite, Postgres, MySQL and MariaDB databases remember their version in a table
 called `memorbit_upgrades`. When a newer memorbit opens one, it makes the missing
 changes first and keeps your memories. Processes that start together take turns.
+The changes are quick, but the first search for each user afterwards indexes that
+user's memories, once. For 10,000 memories this took 0.4 to 2.4 seconds.
 
 - Make a backup first. There is no way back to the older version: a memorbit that
   is older than the database refuses to open it.
@@ -471,10 +477,22 @@ let found = memory.search("Any peanuts in this?", &sam, 5)?;
 ## Limits today
 
 <!-- --8<-- [start:limits] -->
-- Search reads all memories in scope and ranks them. On a small cloud machine,
-  1,000 memories took 2 to 8 ms, or 9 to 29 ms with 1,536-number vectors, and
-  10,000 memories took 27 to 50 ms without vectors.
-  Native indexes (SQLite FTS5, pgvector) are the next step for larger sets.
+- Redis, MongoDB and Python-written stores read all of a user's memories for each
+  search, unless they bring their own. The others use an index:
+
+    | Time for one search, one user | SQLite | Postgres | MySQL | MariaDB | In memory |
+    | --- | --- | --- | --- | --- | --- |
+    | 10,000 memories, by words | 1 ms | 4 ms | 5 ms | 4 ms | 3 ms |
+    | 100,000 memories, by words | 13 ms | 54 ms | 34 ms | 22 ms | 68 ms |
+    | 10,000 memories, by meaning | 4 ms | 18 ms | 10 ms | 7 ms | 16 ms |
+
+    Measured on a machine with 4 cores and the database on it, with vectors of 1,536
+    numbers and pgvector in Postgres. Without pgvector that took 31 ms.
+
+- With more than about 250 memories, a search by meaning first picks likely ones by
+  a short form of their vectors (from 256 numbers up), and can miss one. Among
+  33,000 short messages it found 99.8% of the true top 5. In-memory search misses
+  none.
 - Word search has no stemming ("dogs" does not match "dog"), ignores common
   English words, and does not split Chinese, Japanese or Thai into words.
 - The balance between word and meaning scores is a starting guess, not tuned.

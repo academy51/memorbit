@@ -8,13 +8,18 @@ use postgres::{Client, Config, GenericClient, Row};
 use postgres_native_tls::MakeTlsConnector;
 use r2d2_postgres::{PostgresConnectionManager, r2d2};
 
-use super::upgrades;
-use crate::{Changes, EmbeddingModel, Error, Metadata, Record, Result, Revision, Scope, Store};
+use super::{index, upgrades};
+use crate::ranking::{self, count_words, query_words};
+use crate::{
+    Changes, EmbeddingModel, Error, Metadata, Record, Result, Revision, Scope, SearchResult, Store,
+};
 
 /// See upgrades.rs. Each entry ends by saving its version in memorbit_upgrades.
 /// Supabase projects run the same SQL from supabase/migrations.
-const UPGRADES: [&str; 1] =
-    [concat!(include_str!("postgres.sql"), include_str!("postgres_upgrades.sql"))];
+const UPGRADES: [&str; 2] = [
+    concat!(include_str!("postgres.sql"), include_str!("postgres_upgrades.sql")),
+    include_str!("postgres_search_index.sql"),
+];
 const SELECT_CURRENT: &str = "
 SELECT id, user_id, agent_id, text, source, metadata::text AS metadata, embedding,
        created_at, updated_at, version, valid_from, NULL::timestamptz AS valid_to
@@ -46,6 +51,8 @@ impl Default for PostgresOptions {
 /// Keeps memories in Postgres, including hosted Postgres such as Supabase.
 pub struct PostgresStore {
     pool: r2d2::Pool<PostgresConnectionManager<MakeTlsConnector>>,
+    /// The schema that pgvector is in, if the database has it.
+    pgvector: Option<String>,
 }
 
 type Param<'a> = (&'a (dyn ToSql + Sync), Type);
@@ -80,13 +87,59 @@ impl PostgresStore {
             }
             upgrade(&mut client)?;
         }
+        let pgvector = client.query_typed(
+            "SELECT quote_ident(n.nspname)
+             FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
+             WHERE e.extname = 'vector' AND has_schema_privilege(n.oid, 'USAGE')",
+            &[],
+        )?;
+        let pgvector = pgvector.first().map(|row| row.try_get(0)).transpose()?;
         drop(client);
 
         let pool = r2d2::Pool::builder()
             .max_size(options.max_connections)
             .min_idle(Some(0))
             .build_unchecked(PostgresConnectionManager::new(config, tls));
-        Ok(Self { pool })
+        Ok(Self { pool, pgvector })
+    }
+
+    /// Indexes what an older memorbit has written for this user.
+    fn catch_up(&self, user_id: &str) -> Result<()> {
+        const BATCH: usize = 1000;
+        loop {
+            let rows = self.run(
+                "SELECT id, version, text, embedding FROM memorbit_records
+                 WHERE user_id = $1 AND indexed IS DISTINCT FROM version LIMIT $2",
+                &[(&user_id, Type::TEXT), (&(BATCH as i64), Type::INT8)],
+            )?;
+            let (mut ids, mut versions, mut words, mut sketches) = (vec![], vec![], vec![], vec![]);
+            for row in &rows {
+                ids.push(row.try_get::<_, &str>("id")?);
+                versions.push(row.try_get::<_, i32>("version")?);
+                let keys = word_keys(user_id, row.try_get("text")?);
+                let keys: Vec<_> = keys.iter().map(i64::to_string).collect();
+                words.push(format!("{{{}}}", keys.join(",")));
+                let embedding: Option<Vec<f32>> = row.try_get("embedding")?;
+                sketches.push(embedding.as_deref().and_then(sketch));
+            }
+            // A record that has changed since is left for the next search.
+            self.run(
+                "UPDATE memorbit_records r SET
+                    indexed = r.version, words = new.words::bigint[],
+                    word_count = cardinality(new.words::bigint[]), sketch = new.sketch::varbit
+                 FROM unnest($1, $2, $3, $4) AS new (id, version, words, sketch)
+                 WHERE r.id = new.id AND r.version = new.version",
+                &[
+                    (&ids, Type::TEXT_ARRAY),
+                    (&versions, Type::INT4_ARRAY),
+                    (&words, Type::TEXT_ARRAY),
+                    (&sketches, Type::TEXT_ARRAY),
+                ],
+            )?;
+            if rows.len() < BATCH {
+                return Ok(());
+            }
+        }
     }
 
     /// Runs one statement. `query_typed` avoids named prepared statements, which
@@ -118,13 +171,120 @@ fn upgrade(client: &mut Client) -> Result<()> {
     Ok(transaction.commit()?)
 }
 
+/// The words of a text as the index has them. A word that occurs twice is there
+/// twice.
+fn word_keys(user_id: &str, text: &str) -> Vec<i64> {
+    let mut keys = Vec::new();
+    for (word, count) in count_words(text).0 {
+        let key = index::word_key(user_id, None, &word);
+        keys.extend(std::iter::repeat_n(key, count as usize));
+    }
+    keys
+}
+
+/// A sketch in the form that Postgres reads bits in.
+fn sketch(embedding: &[f32]) -> Option<String> {
+    Some(index::sketch(embedding)?.iter().map(|byte| format!("{byte:08b}")).collect())
+}
+
+/// Does what rank_records does, in the database. Returns the records that may be
+/// among the best, newest first, each with its keyword score.
+///
+/// With pgvector the database also compares the full embeddings, and only the best
+/// records have to travel. Without it, the caller does that.
+///
+/// Parameters: user, agent, words to look for, how many records to compare in
+/// full, sketch, embedding, how many records to return.
+fn search_sql(by_meaning: bool, pgvector: Option<&str>) -> String {
+    const IN_SCOPE: &str = "r.user_id = $1 AND (r.agent_id IS NULL OR r.agent_id = $2)";
+    let (k1, b, vector_weight) = (ranking::K1, ranking::B, ranking::VECTOR_WEIGHT);
+    let shortlist = if by_meaning {
+        // The similarity is worked out as in index::QuerySketch.
+        format!(
+            "SELECT m.id, coalesce(k.score, 0) AS keyword
+             FROM members m LEFT JOIN keywords k ON k.id = m.id
+             ORDER BY {vector_weight} * m.similarity
+                 + (1 - {vector_weight}) * coalesce(k.score, 0) DESC, m.created_at DESC, m.id DESC
+             LIMIT $4"
+        )
+    } else {
+        "SELECT id, score AS keyword FROM keywords
+         ORDER BY score DESC, created_at DESC, id DESC LIMIT $4"
+            .to_owned()
+    };
+    let (similarity, best) = match pgvector.filter(|_| by_meaning) {
+        None => ("NULL::float8".to_owned(), String::new()),
+        // The distance to a vector of only zeros is not a number.
+        Some(schema) => (
+            format!(
+                "CASE WHEN cardinality(current.embedding) = cardinality($6)
+                 THEN greatest(1 - coalesce(nullif(current.embedding::{schema}.vector
+                     OPERATOR({schema}.<=>) $6::{schema}.vector, 'NaN'), 1), 0)
+                 ELSE 0 END"
+            ),
+            format!(
+                "ORDER BY {vector_weight} * similarity + (1 - {vector_weight}) * keyword DESC,
+                     created_at DESC, id DESC
+                 LIMIT $7"
+            ),
+        ),
+    };
+    format!(
+        "WITH members AS (
+            SELECT r.id, r.created_at, r.word_count, CASE
+                WHEN length(r.sketch) = length($5::varbit)
+                THEN greatest(cos(pi() * bit_count(r.sketch # $5::varbit) / length(r.sketch)), 0)
+                ELSE 0 END AS similarity
+            FROM memorbit_records r WHERE {IN_SCOPE} AND r.word_count IS NOT NULL
+        ), totals AS MATERIALIZED (
+            SELECT count(*)::float8 AS records,
+                greatest(sum(word_count)::float8 / greatest(count(*), 1), 1) AS average_length
+            FROM members
+        ), hits AS MATERIALIZED (
+            SELECT r.id, r.created_at, r.word_count, w.word,
+                cardinality(array_positions(r.words, w.word))::float8 AS count
+            FROM memorbit_records r CROSS JOIN unnest($3) AS w (word)
+            WHERE {IN_SCOPE} AND r.words && $3
+        ), weights AS (
+            SELECT word, ln(1 + (records - count(*) + 0.5) / (count(*) + 0.5)) AS idf
+            FROM hits CROSS JOIN totals WHERE count > 0 GROUP BY word, records
+        ), sums AS (
+            SELECT h.id, h.created_at, sum(
+                w.idf * h.count * ({k1} + 1)
+                / (h.count + {k1} * (1 - {b} + {b} * h.word_count / t.average_length))
+                ORDER BY h.word
+            ) AS score
+            FROM hits h JOIN weights w ON w.word = h.word CROSS JOIN totals t
+            WHERE h.count > 0 GROUP BY h.id, h.created_at
+        ), keywords AS (
+            SELECT id, created_at, score / max(score) OVER () AS score FROM sums
+        ), shortlist AS (
+            {shortlist}
+        )
+        SELECT u.unindexed, found.*
+        FROM (
+            SELECT EXISTS (
+                SELECT FROM memorbit_records r
+                WHERE r.user_id = $1 AND r.indexed IS DISTINCT FROM r.version
+            ) AS unindexed
+        ) u LEFT JOIN (
+            SELECT * FROM (
+                SELECT s.keyword, {similarity} AS similarity, current.*
+                FROM shortlist s JOIN ({SELECT_CURRENT}) current ON current.id = s.id
+            ) compared {best}
+        ) found ON true
+        ORDER BY found.created_at DESC, found.id DESC"
+    )
+}
+
 impl Store for PostgresStore {
     fn insert(&self, record: &Record) -> Result<()> {
         self.run(
             "INSERT INTO memorbit_records
                 (id, user_id, agent_id, text, metadata, embedding, created_at, updated_at,
-                 version, valid_from, source)
-             VALUES ($1, $2, $3, $4, $5::json, $6, $7, $8, $9, $10, $11)",
+                 version, valid_from, source, indexed, words, word_count, sketch)
+             VALUES ($1, $2, $3, $4, $5::json, $6, $7, $8, $9, $10, $11, $9, $12,
+                 cardinality($12), $13::varbit)",
             &[
                 (&record.id, Type::TEXT),
                 (&record.user_id, Type::TEXT),
@@ -137,6 +297,8 @@ impl Store for PostgresStore {
                 (&record.version, Type::INT4),
                 (&record.valid_from, Type::TIMESTAMPTZ),
                 (&record.source, Type::TEXT),
+                (&word_keys(&record.user_id, &record.text), Type::INT8_ARRAY),
+                (&record.embedding.as_deref().and_then(sketch), Type::TEXT),
             ],
         )?;
         Ok(())
@@ -203,7 +365,8 @@ impl Store for PostgresStore {
         transaction.query_typed(
             "UPDATE memorbit_records SET
                 text = $2, metadata = $3::json, embedding = $4, updated_at = $5, version = $6,
-                valid_from = $7, source = $8
+                valid_from = $7, source = $8, indexed = $6, words = $9,
+                word_count = cardinality($9), sketch = $10::varbit
              WHERE id = $1",
             &[
                 (&current.id, Type::TEXT),
@@ -214,6 +377,8 @@ impl Store for PostgresStore {
                 (&current.version, Type::INT4),
                 (&current.valid_from, Type::TIMESTAMPTZ),
                 (&current.source, Type::TEXT),
+                (&word_keys(&current.user_id, &current.text), Type::INT8_ARRAY),
+                (&current.embedding.as_deref().and_then(sketch), Type::TEXT),
             ],
         )?;
         transaction.commit()?;
@@ -250,6 +415,60 @@ impl Store for PostgresStore {
         let rows = self.run("SELECT name, dimensions::int8 FROM memorbit_embedding", &[])?;
         let dimensions = u32::try_from(rows[0].try_get::<_, i64>(1)?).map_err(Error::storage)?;
         Ok(EmbeddingModel { name: rows[0].try_get(0)?, dimensions })
+    }
+
+    fn search(
+        &self,
+        scope: &Scope,
+        query: &str,
+        embedding: Option<&[f32]>,
+        limit: usize,
+    ) -> Result<Vec<SearchResult>> {
+        let words: Vec<i64> =
+            query_words(query).iter().map(|w| index::word_key(&scope.user_id, None, w)).collect();
+        let sketch = embedding.and_then(sketch);
+        // Null, which Postgres reads as no limit, compares them all.
+        let count = index::candidates(limit, embedding)
+            .map(|count| i64::try_from(count).unwrap_or(i64::MAX));
+        let sql = search_sql(embedding.is_some(), self.pgvector.as_deref());
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let params = [
+            (&scope.user_id as _, Type::TEXT),
+            (&scope.agent_id as _, Type::TEXT),
+            (&words as _, Type::INT8_ARRAY),
+            (&count as _, Type::INT8),
+            (&sketch as _, Type::TEXT),
+            (&embedding as _, Type::FLOAT4_ARRAY),
+            (&limit as _, Type::INT8),
+        ];
+        let mut rows = self.run(&sql, &params)?;
+        if rows[0].try_get("unindexed")? {
+            self.catch_up(&scope.user_id)?;
+            rows = self.run(&sql, &params)?;
+        }
+
+        let mut results = Vec::new();
+        for row in &rows {
+            // One row without a record says that nothing was found.
+            if row.try_get::<_, Option<&str>>("id")?.is_none() {
+                continue;
+            }
+            let record = to_record(row)?;
+            let similarity = match (embedding, row.try_get("similarity")?) {
+                (None, _) => None,
+                (Some(_), Some(similarity)) => Some(similarity),
+                (Some(ours), None) => {
+                    Some(record.embedding.as_deref().map_or(0.0, |e| ranking::cosine(ours, e)))
+                }
+            };
+            let score = ranking::combine(similarity, row.try_get("keyword")?);
+            results.push(SearchResult { record, score });
+        }
+        results.retain(|result| result.score > 0.0);
+        // The rows come newest first, and this keeps that order for equal scores.
+        results.sort_by(|a, b| b.score.total_cmp(&a.score));
+        results.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        Ok(results)
     }
 }
 

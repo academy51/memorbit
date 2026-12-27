@@ -1,0 +1,177 @@
+//! What the SQL stores save next to each record so that a search does not have to
+//! read them all.
+//!
+//! **Words.** For each word of a text, the stores save a number made from the
+//! user and the word. Looking one up finds the records of that user with that
+//! word, and other users' records cost nothing.
+//!
+//! **Sketches.** A sketch has one bit for each number of an embedding: whether it
+//! is above zero. The share of bits that differ between two sketches gives a
+//! rough idea of how alike the embeddings are. A search compares the query with
+//! every sketch in scope, which is quick because they are small, and then
+//! compares the best [`candidates`] by their full embeddings. In a scope with no
+//! more records than that, the result is exact.
+
+use crate::ranking::{Bm25, combine, cosine};
+
+/// Shorter embeddings are quick to compare in full, and their sketches say little.
+/// Longer ones than any model makes today would not fit in a database index.
+const SKETCHED: std::ops::RangeInclusive<usize> = 256..=4096;
+
+/// A number for a word in the memories of one user, or of one of their agents.
+///
+/// This is the FNV-1a hash. Databases keep the results, so it must never change.
+pub(super) fn word_key(user_id: &str, agent_id: Option<&str>, word: &str) -> i64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    // Ids and words never contain NUL, so it can keep them apart.
+    for part in [Some(user_id), agent_id, Some(word)].into_iter().flatten() {
+        for &byte in part.as_bytes().iter().chain(&[0]) {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    hash.cast_signed()
+}
+
+pub(super) fn sketch(embedding: &[f32]) -> Option<Vec<u8>> {
+    SKETCHED.contains(&embedding.len()).then(|| {
+        let bits = |values: &[f32]| {
+            values.iter().enumerate().fold(0, |byte, (i, &v)| byte | u8::from(v > 0.0) << (7 - i))
+        };
+        embedding.chunks(8).map(bits).collect()
+    })
+}
+
+/// How many records a search compares in full. Returns `None` for all of them,
+/// which is needed when there are no sketches to tell them apart by.
+///
+/// With 33,000 short English messages embedded by all-MiniLM-L6-v2 (384 numbers),
+/// this found 99.8% of the true top 5 and 99.6% of the true top 20.
+pub(super) fn candidates(limit: usize, embedding: Option<&[f32]>) -> Option<usize> {
+    match embedding {
+        None => Some(limit),
+        Some(embedding) if SKETCHED.contains(&embedding.len()) => {
+            Some(limit.saturating_mul(10).saturating_add(200))
+        }
+        Some(_) => None,
+    }
+}
+
+/// Compares the sketch of a query with others.
+pub(super) struct QuerySketch {
+    pub sketch: Option<Vec<u8>>,
+    dimensions: usize,
+}
+
+impl QuerySketch {
+    pub fn new(embedding: Option<&[f32]>) -> Self {
+        Self { sketch: embedding.and_then(sketch), dimensions: embedding.map_or(0, <[f32]>::len) }
+    }
+
+    /// Estimates how alike two embeddings are, from 0 to 1. The share of bits that
+    /// differ is close to the angle between them, as a share of half a turn.
+    pub fn similarity(&self, theirs: Option<&[u8]>) -> f64 {
+        match (&self.sketch, theirs) {
+            (Some(ours), Some(theirs)) if ours.len() == theirs.len() => {
+                let share = f64::from(differing_bits(ours, theirs)) / self.dimensions as f64;
+                (std::f64::consts::PI * share).cos().max(0.0)
+            }
+            _ => 0.0,
+        }
+    }
+}
+
+fn differing_bits(a: &[u8], b: &[u8]) -> u32 {
+    let (a_chunks, a_rest) = a.as_chunks::<8>();
+    let (b_chunks, b_rest) = b.as_chunks::<8>();
+    let whole = a_chunks.iter().zip(b_chunks);
+    let whole = whole.map(|(a, b)| u64::from_ne_bytes(*a) ^ u64::from_ne_bytes(*b));
+    whole.map(u64::count_ones).sum::<u32>()
+        + a_rest.iter().zip(b_rest).map(|(a, b)| (a ^ b).count_ones()).sum::<u32>()
+}
+
+/// One record in the scope of a search. The number stands for its id.
+pub(super) struct Member {
+    pub number: i64,
+    /// In microseconds.
+    pub created_at: i64,
+    pub words: u32,
+    /// From [`QuerySketch::similarity`].
+    pub similarity: f64,
+}
+
+/// Works out which records of a scope to look at, from the index alone.
+pub(super) struct Shortlist {
+    members: Vec<Member>,
+    keyword: Vec<f64>,
+    bm25: Bm25,
+}
+
+pub(super) struct Candidate {
+    pub number: i64,
+    pub created_at: i64,
+    pub keyword: f64,
+}
+
+impl Shortlist {
+    pub fn new(mut members: Vec<Member>) -> Self {
+        members.sort_unstable_by_key(|member| member.number);
+        let words = members.iter().map(|member| u64::from(member.words)).sum();
+        let bm25 = Bm25::new(members.len(), words);
+        Self { keyword: vec![0.0; members.len()], members, bm25 }
+    }
+
+    /// Takes the number of each record with the word, and how often it occurs there.
+    pub fn add_word(&mut self, hits: &[(i64, u32)]) {
+        let place = |number: i64| self.members.binary_search_by_key(&number, |m| m.number).ok();
+        let hits: Vec<_> =
+            hits.iter().filter_map(|&(number, count)| Some((place(number)?, count))).collect();
+        let gains = self.bm25.score(hits.iter().map(|&(i, count)| (count, self.members[i].words)));
+        for ((i, _), gain) in hits.into_iter().zip(gains) {
+            self.keyword[i] += gain;
+        }
+    }
+
+    /// Returns the records with the best scores, as far as the index can tell.
+    pub fn best(self, count: Option<usize>, by_meaning: bool) -> Vec<Candidate> {
+        let best = self.keyword.iter().copied().fold(f64::MIN_POSITIVE, f64::max);
+        let scored = self.members.into_iter().zip(self.keyword).filter_map(|(member, keyword)| {
+            let keyword = keyword / best;
+            let score = combine(by_meaning.then_some(member.similarity), keyword);
+            let Member { number, created_at, .. } = member;
+            (by_meaning || keyword > 0.0)
+                .then_some((score, Candidate { number, created_at, keyword }))
+        });
+        top(scored.collect(), count.unwrap_or(usize::MAX))
+            .into_iter()
+            .map(|(_, candidate)| candidate)
+            .collect()
+    }
+}
+
+/// Gives the candidates their final scores, from their full embeddings. Returns
+/// the numbers of the best records, highest score first.
+pub(super) fn rank_candidates(
+    candidates: Vec<(Candidate, Option<Vec<f32>>)>,
+    embedding: Option<&[f32]>,
+    limit: usize,
+) -> Vec<(i64, f64)> {
+    let scored = candidates.into_iter().map(|(candidate, theirs)| {
+        let similarity = embedding.map(|ours| theirs.map_or(0.0, |theirs| cosine(ours, &theirs)));
+        (combine(similarity, candidate.keyword), candidate)
+    });
+    let scored = scored.filter(|&(score, _)| score > 0.0).collect();
+    top(scored, limit).into_iter().map(|(score, candidate)| (candidate.number, score)).collect()
+}
+
+/// The highest scores first, and the newest first where they are equal.
+fn top(mut scored: Vec<(f64, Candidate)>, count: usize) -> Vec<(f64, Candidate)> {
+    let order = |(a_score, a): &(f64, Candidate), (b_score, b): &(f64, Candidate)| {
+        b_score.total_cmp(a_score).then((b.created_at, b.number).cmp(&(a.created_at, a.number)))
+    };
+    if count < scored.len() {
+        scored.select_nth_unstable_by(count, order);
+        scored.truncate(count);
+    }
+    scored.sort_unstable_by(order);
+    scored
+}

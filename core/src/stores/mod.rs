@@ -1,6 +1,10 @@
 //! The built-in backends.
 
 mod in_memory;
+#[cfg(any(feature = "mysql", feature = "postgres", feature = "sqlite"))]
+// Postgres does part of this in SQL.
+#[cfg_attr(not(any(feature = "mysql", feature = "sqlite")), allow(dead_code))]
+mod index;
 #[cfg(feature = "mongodb")]
 mod mongodb;
 #[cfg(feature = "mysql")]

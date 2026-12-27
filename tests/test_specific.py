@@ -123,7 +123,7 @@ def test_supabase_public_role_cannot_read_memories(postgres_url):
             db.execute(f"GRANT USAGE ON SCHEMA {schema} TO anon")
             for table in ("memorbit_records", "memorbit_history", "memorbit_upgrades"):
                 db.execute(f"GRANT ALL ON {table} TO anon")
-                assert db.execute(f"SELECT count(*) FROM {table}").fetchone() == (1,)
+                assert db.execute(f"SELECT count(*) > 0 FROM {table}").fetchone() == (True,)
                 db.execute("SET ROLE anon")
                 assert db.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
                 db.execute("RESET ROLE")
@@ -181,6 +181,7 @@ def forget_everything(memory):
 
 
 COUNT_ROWS = "SELECT (SELECT count(*) FROM memorbit_records), (SELECT count(*) FROM memorbit_history)"
+COUNT_INDEX = "SELECT (SELECT count(*) FROM memorbit_words), (SELECT count(*) FROM memorbit_sketches)"
 
 
 def test_sqlite_forgetting_leaves_no_old_versions_behind(tmp_path):
@@ -189,6 +190,7 @@ def test_sqlite_forgetting_leaves_no_old_versions_behind(tmp_path):
         forget_everything(memory)
     with closing(sqlite3.connect(path)) as db:
         assert db.execute(COUNT_ROWS).fetchone() == (1, 1)
+        assert db.execute(COUNT_INDEX).fetchone() == (1, 1)
 
 
 def forget_during_updates(memory):
@@ -265,6 +267,8 @@ def test_mysql_forgetting_leaves_no_old_versions_behind(mysql_url):
         forget_during_updates(memory)
     with mysql_connect(mysql_url) as db, db.cursor() as cursor:
         cursor.execute(COUNT_ROWS)
+        assert cursor.fetchone() == (1, 1)
+        cursor.execute(COUNT_INDEX)
         assert cursor.fetchone() == (1, 1)
 
 

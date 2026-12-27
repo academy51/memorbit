@@ -1,6 +1,9 @@
 """Databases made by an older memorbit are upgraded when they are opened."""
 
+import ast
 import sqlite3
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
@@ -11,7 +14,7 @@ from conftest import mysql_connect, mysql_database
 from memorbit import Memory, MySQLStore, PostgresStore, SQLiteStore, StorageError
 
 ROOT = Path(__file__).parent.parent
-VERSION = 1
+VERSION = 2
 OLD_ROWS = """
 INSERT INTO memorbit_records
     (id, user_id, agent_id, text, metadata, created_at, updated_at, version, valid_from)
@@ -30,6 +33,14 @@ class Database:
         self.old_tables, self.times = old_tables, times
 
     def run(self, sql):
+        if self.name == "sqlite":
+            # In a process of its own: Python's SQLite and memorbit's don't see each
+            # other's locks within one.
+            code = "import sqlite3, sys; db = sqlite3.connect(sys.argv[1]);"
+            code += "print(db.execute(sys.argv[2]).fetchall()); db.commit()"
+            command = [sys.executable, "-c", code, self.path, sql]
+            done = subprocess.run(command, check=True, capture_output=True, text=True)
+            return ast.literal_eval(done.stdout)
         with closing(self.connect()) as db:
             cursor = db.cursor()
             cursor.execute(sql)
@@ -58,9 +69,11 @@ def database(request, tmp_path):
     if request.param == "sqlite":
         path = tmp_path / "memory.db"
         old = (ROOT / "tests" / "old_tables" / "sqlite.sql").read_text()
-        yield Database(
+        database = Database(
             "sqlite", lambda: sqlite3.connect(path), lambda: SQLiteStore(path), old, iso
         )
+        database.path = path
+        yield database
     elif request.param == "postgres":
         url = request.getfixturevalue("postgres_url")
         import psycopg
@@ -134,6 +147,38 @@ def test_nothing_changes_without_permission(database):
         database.run("SELECT version FROM memorbit_upgrades")
     database.open_store().close()
     database.open_store(create_table=False).close()
+
+
+def test_search_sees_what_an_older_memorbit_still_writes(database):
+    """Its processes may keep running for a while after the upgrade."""
+    with Memory(database.open_store()) as memory:
+        added = memory.add("Has a dog", user_id="sam")
+        assert memory.search("dog", user_id="sam")
+        time = database.times["TIME1"]
+        database.run(
+            f"""INSERT INTO memorbit_records (id, user_id, agent_id, text, metadata, created_at,
+                                              updated_at, version, valid_from)
+                VALUES ('m3', 'sam', NULL, 'Likes tea', '{{}}', '{time}', '{time}', 1, '{time}')"""
+        )
+        database.run(
+            f"UPDATE memorbit_records SET text = 'Has a cat', version = 2 WHERE id = '{added.id}'"
+        )
+        for query, texts in {"tea": ["Likes tea"], "cat": ["Has a cat"], "dog": []}.items():
+            found = memory.search(query, user_id="sam")
+            assert [result.record.text for result in found] == texts
+        database.run("DELETE FROM memorbit_records WHERE id = 'm3'")
+        assert memory.search("tea", user_id="sam") == []
+
+
+def test_an_upgrade_that_was_cut_short_runs_again(database):
+    """MySQL cannot undo changes to tables. The others never get into this state."""
+    if database.name != "mysql":
+        pytest.skip("only for MySQL and MariaDB")
+    database.make_old()
+    database.open_store().close()
+    database.run(f"DELETE FROM memorbit_upgrades WHERE version = {VERSION}")
+    with Memory(database.open_store()) as memory:
+        assert len(memory.search("nuts", user_id="sam")) == 1
 
 
 def test_processes_that_start_together_upgrade_once(database):

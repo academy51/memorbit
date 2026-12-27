@@ -7,7 +7,9 @@ use memorbit::stores::{
     InMemoryStore, MongoOptions, MongoStore, MySqlOptions, MySqlStore, PostgresOptions,
     PostgresStore, RedisOptions, RedisStore, SqliteStore,
 };
-use memorbit::{Error, Memory, Metadata, Record, Scope, Store};
+use memorbit::{
+    Changes, Error, Memory, Metadata, NewText, Record, Scope, SearchResult, Store, rank_records,
+};
 use mysql::prelude::Queryable;
 
 /// Keeps whatever a backend needs alive, and cleans it up afterwards.
@@ -178,6 +180,8 @@ backends!(in_memory, sqlite, postgres_server, mysql_server, mariadb_server, redi
     your_own_id_never_overwrites,
     sources_are_kept_only_on_request,
     search_uses_words_and_meaning,
+    search_equals_ranking_every_record,
+    search_by_meaning_finds_a_small_user_in_a_crowd,
     forgetting_in_bulk,
 });
 
@@ -325,6 +329,92 @@ fn search_uses_words_and_meaning(store: Arc<dyn Store>) {
     let words = Memory::new(store);
     assert!(words.search("dinner", &scope, 5).unwrap().is_empty());
     assert_eq!(words.search("Paris?", &scope, 5).unwrap()[0].record.text, "flight to Paris");
+}
+
+/// An index must not change what a search finds. There are few enough records
+/// here that a search by meaning compares all of them too.
+fn search_equals_ranking_every_record(store: Arc<dyn Store>) {
+    const WORDS: [&str; 10] =
+        ["the", "dog", "Dog's", "likes", "red", "blue", "కుక్క", "tea", "and", "rex-2"];
+    let mut state = 7_u32;
+    let mut random = move |below: usize| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 8) as usize % below
+    };
+    for (user, size) in [("words", 0), ("short vectors", 5), ("long vectors", 300)] {
+        let mut text = || {
+            let words: Vec<_> = (0..=random(12)).map(|_| WORDS[random(10)]).collect();
+            // Some records have no embedding, from before there was an embedder.
+            let embedding = (size > 0 && random(10) > 0)
+                .then(|| (0..size).map(|_| random(2001) as f32 / 1000.0 - 1.0).collect::<Vec<_>>());
+            (words.join(" "), embedding)
+        };
+        let scopes = [Scope::user(user), Scope::agent(user, "a"), Scope::agent(user, "b")];
+        let memory = Memory::new(store.clone());
+        for i in 0..200 {
+            let scope = &scopes[i % 3];
+            let mut record = Memory::in_memory().add("x", scope, Metadata::new()).unwrap();
+            (record.text, record.embedding) = text();
+            store.insert(&record).unwrap();
+            if i % 5 == 0 {
+                let (text, embedding) = text();
+                let text = Some(NewText { text, source: None, embedding });
+                let changes = Changes { updated_at: record.updated_at, text, metadata: None };
+                store.update(&record.id, scope, &changes).unwrap().unwrap();
+            }
+            if i % 7 == 0 {
+                assert!(memory.forget(&record.id, scope).unwrap());
+            }
+        }
+        for scope in &scopes {
+            let all = store.recent(scope, None).unwrap();
+            for limit in [1, 5, 1000] {
+                let (query, embedding) = text();
+                for query in [query.as_str(), "the", "red tea red", "nothing"] {
+                    let found = store.search(scope, query, embedding.as_deref(), limit).unwrap();
+                    let expected = rank_records(all.clone(), query, embedding.as_deref(), limit);
+                    let ids = |results: &[SearchResult]| -> Vec<_> {
+                        results.iter().map(|result| result.record.id.clone()).collect()
+                    };
+                    assert_eq!(ids(&found), ids(&expected), "{query} {scope:?} {limit}");
+                    for (found, expected) in found.iter().zip(&expected) {
+                        assert_eq!(found.record, expected.record);
+                        assert!((found.score - expected.score).abs() < 1e-6);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// More records than a search compares in full, so it has to pick well. Those of
+/// another user are all closer to the query, and must not crowd out these.
+fn search_by_meaning_finds_a_small_user_in_a_crowd(store: Arc<dyn Store>) {
+    let near = |distance: usize, seed: usize| -> Vec<f32> {
+        // The query is all ones. Each step away from it turns some values around.
+        (0..512).map(|i| if (i * 31 + seed) % 512 < distance { -1.0 } else { 1.0 }).collect()
+    };
+    let add = |user: &str, name: String, embedding: Vec<f32>| {
+        let mut record =
+            Memory::in_memory().add(&name, &Scope::user(user), Metadata::new()).unwrap();
+        record.embedding = Some(embedding);
+        store.insert(&record).unwrap();
+    };
+    for i in 0..600 {
+        add("crowd", format!("crowd{i}"), near(10 + i % 7, i));
+        if i % 100 == 0 {
+            add("small", format!("small{}", i / 100), near(60 + i / 10, i));
+        }
+    }
+    add("crowd", "best".into(), near(2, 0));
+    let search = |user: &str, limit| -> Vec<String> {
+        let query = near(0, 0);
+        let found = store.search(&Scope::user(user), "x", Some(&query), limit).unwrap();
+        found.into_iter().map(|result| result.record.text).collect()
+    };
+    assert_eq!(search("small", 10), ["small0", "small1", "small2", "small3", "small4", "small5"]);
+    assert_eq!(search("crowd", 3)[0], "best");
+    assert_eq!(search("crowd", 3).len(), 3);
 }
 
 fn forgetting_in_bulk(store: Arc<dyn Store>) {

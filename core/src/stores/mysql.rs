@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -8,8 +9,12 @@ use mysql::{
     SslOpts, TxOpts, params,
 };
 
-use super::{pack, unpack, upgrades};
-use crate::{Changes, EmbeddingModel, Error, Metadata, Record, Result, Revision, Scope, Store};
+use super::index::{Member, QuerySketch, Shortlist};
+use super::{index, pack, unpack, upgrades};
+use crate::ranking::{count_words, query_words};
+use crate::{
+    Changes, EmbeddingModel, Error, Metadata, Record, Result, Revision, Scope, SearchResult, Store,
+};
 
 // Replaced versions live in their own table, so searches never read them, and
 // the foreign key deletes them together with their record. Only InnoDB enforces
@@ -55,17 +60,43 @@ const TABLES: [&str; 3] = [
         dimensions INTEGER UNSIGNED NOT NULL
     ) ENGINE = InnoDB CHARACTER SET utf8mb4 COLLATE COLLATION",
 ];
+/// See index.rs. A record's number stands for its id, and "indexed" is the version
+/// of the record that the index has. It falls behind when an older memorbit, which
+/// has no index, is still writing. The next search of that user then catches up.
+const SEARCH_INDEX: [&str; 3] = [
+    "ALTER TABLE memorbit_records
+        ADD COLUMN number BIGINT NOT NULL AUTO_INCREMENT UNIQUE,
+        ADD COLUMN indexed INTEGER,
+        ADD COLUMN unindexed INTEGER AS (IF(indexed <=> version, NULL, 1)) VIRTUAL,
+        ADD INDEX memorbit_records_unindexed (user_id, unindexed)",
+    "CREATE TABLE IF NOT EXISTS memorbit_words (
+        word BIGINT NOT NULL,
+        number BIGINT NOT NULL,
+        count INTEGER UNSIGNED NOT NULL,
+        PRIMARY KEY (word, number),
+        FOREIGN KEY (number) REFERENCES memorbit_records (number) ON DELETE CASCADE
+    ) ENGINE = InnoDB",
+    "CREATE TABLE IF NOT EXISTS memorbit_sketches (
+        scope BIGINT NOT NULL,
+        number BIGINT NOT NULL,
+        created_at BIGINT NOT NULL,
+        words INTEGER UNSIGNED NOT NULL,
+        sketch VARBINARY(512),
+        PRIMARY KEY (scope, number),
+        FOREIGN KEY (number) REFERENCES memorbit_records (number) ON DELETE CASCADE
+    ) ENGINE = InnoDB",
+];
 /// See upgrades.rs. MySQL cannot undo a change to a table, so an upgrade that was
 /// cut short runs again from the start and has to pass over what is already there.
-const UPGRADES: [&[&str]; 1] = [&TABLES];
+const UPGRADES: [&[&str]; 2] = [&TABLES, &SEARCH_INDEX];
 
 const SELECT_CURRENT: &str = "
-SELECT id, user_id, agent_id, text, source, metadata, embedding, created_at,
+SELECT number, id, user_id, agent_id, text, source, metadata, embedding, created_at,
        updated_at, version, valid_from, NULL AS valid_to
 FROM memorbit_records
 WHERE user_id = :user_id AND (agent_id IS NULL OR agent_id = :agent_id)";
 const SELECT_REPLACED: &str = "
-SELECT r.id, r.user_id, r.agent_id, h.text, h.source, h.metadata, h.embedding,
+SELECT NULL AS number, r.id, r.user_id, r.agent_id, h.text, h.source, h.metadata, h.embedding,
        r.created_at, h.updated_at, h.version, h.valid_from, h.valid_to
 FROM memorbit_history h JOIN memorbit_records r ON r.id = h.id
 WHERE r.user_id = :user_id AND (r.agent_id IS NULL OR r.agent_id = :agent_id)";
@@ -81,6 +112,7 @@ const SESSION: [&str; 2] = [
 const MAX_ID_LENGTH: usize = 255;
 const POOL_TIMEOUT: Duration = Duration::from_secs(30);
 const DEADLOCK: u16 = 1213;
+const COLUMN_EXISTS: u16 = 1060;
 const MAX_ATTEMPTS: u32 = 10;
 
 pub struct MySqlOptions {
@@ -192,7 +224,10 @@ fn upgrade(connection: &mut Conn) -> Result<()> {
     for (i, statements) in UPGRADES.iter().enumerate().skip(saved) {
         for statement in *statements {
             let statement = statement.replace("COLLATION", collation);
-            retry(|| Ok(connection.query_drop(&statement)?))?;
+            match retry(|| Ok(connection.query_drop(&statement)?)) {
+                Err(error) if has_code(&error, COLUMN_EXISTS) => {}
+                result => result?,
+            }
         }
         connection.exec_drop(
             "INSERT INTO memorbit_upgrades (version, upgraded_at) VALUES (?, UTC_TIMESTAMP(6))",
@@ -208,7 +243,7 @@ fn retry<T>(mut run: impl FnMut() -> Result<T>) -> Result<T> {
     let mut attempt = 1;
     loop {
         match run() {
-            Err(error) if is_deadlock(&error) && attempt < MAX_ATTEMPTS => {
+            Err(error) if has_code(&error, DEADLOCK) && attempt < MAX_ATTEMPTS => {
                 std::thread::sleep(Duration::from_millis(5) * attempt);
                 attempt += 1;
             }
@@ -217,9 +252,113 @@ fn retry<T>(mut run: impl FnMut() -> Result<T>) -> Result<T> {
     }
 }
 
-fn is_deadlock(error: &Error) -> bool {
+fn has_code(error: &Error, code: u16) -> bool {
     let Error::Storage(error) = error else { return false };
-    matches!(error.downcast_ref(), Some(mysql::Error::MySqlError(error)) if error.code == DEADLOCK)
+    matches!(error.downcast_ref(), Some(mysql::Error::MySqlError(error)) if error.code == code)
+}
+
+/// What the index needs to know about a record.
+struct Unindexed {
+    number: i64,
+    user_id: String,
+    agent_id: Option<String>,
+    text: String,
+    sketch: Option<Vec<u8>>,
+    created_at: i64,
+}
+
+/// Adds records to the index. The caller sets "indexed" in the same transaction.
+fn index_records(connection: &mut impl Queryable, records: &[Unindexed]) -> Result<()> {
+    // Only numbers go into these statements, so nothing needs escaping.
+    let (mut words, mut sketches) = (Vec::new(), Vec::new());
+    for Unindexed { number, user_id, agent_id, text, sketch, created_at } in records {
+        let key = |word: &str| index::word_key(user_id, agent_id.as_deref(), word);
+        let (counts, total) = count_words(text);
+        words.extend(counts.iter().map(|(word, n)| format!("({},{number},{n})", key(word))));
+        let sketch = sketch.as_ref().map_or("NULL".to_owned(), |bytes| {
+            let digits: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+            format!("x'{digits}'")
+        });
+        sketches.push(format!("({},{number},{created_at},{total},{sketch})", key("")));
+    }
+    if !words.is_empty() {
+        connection.query_drop(format!(
+            "INSERT INTO memorbit_words (word, number, count) VALUES {}",
+            words.join(",")
+        ))?;
+    }
+    Ok(connection.query_drop(format!(
+        "INSERT INTO memorbit_sketches (scope, number, created_at, words, sketch) VALUES {}",
+        sketches.join(",")
+    ))?)
+}
+
+fn unindex(connection: &mut impl Queryable, number: i64) -> Result<()> {
+    connection.exec_drop("DELETE FROM memorbit_words WHERE number = ?", (number,))?;
+    Ok(connection.exec_drop("DELETE FROM memorbit_sketches WHERE number = ?", (number,))?)
+}
+
+/// Indexes what an older memorbit has written for this user.
+fn catch_up(connection: &mut PooledConn, user_id: &str) -> Result<()> {
+    const BATCH: usize = 500;
+    let any = "SELECT 1 FROM memorbit_records WHERE user_id = ? AND unindexed = 1 LIMIT 1";
+    if connection.exec_first::<u8, _, _>(any, (user_id,))?.is_none() {
+        return Ok(());
+    }
+    loop {
+        let found = retry(|| {
+            let mut transaction = connection.start_transaction(TxOpts::default())?;
+            let rows: Vec<Row> = transaction.exec(
+                "SELECT number, user_id, agent_id, text, embedding, created_at, indexed
+                 FROM memorbit_records WHERE user_id = ? AND unindexed = 1
+                 ORDER BY number LIMIT ? FOR UPDATE",
+                (user_id, BATCH),
+            )?;
+            let mut records = Vec::new();
+            for mut row in rows {
+                let number = take(&mut row, "number")?;
+                if take::<Option<i32>>(&mut row, "indexed")?.is_some() {
+                    unindex(&mut transaction, number)?;
+                }
+                let embedding: Option<Vec<u8>> = take(&mut row, "embedding")?;
+                let created_at: NaiveDateTime = take(&mut row, "created_at")?;
+                records.push(Unindexed {
+                    number,
+                    user_id: take(&mut row, "user_id")?,
+                    agent_id: take(&mut row, "agent_id")?,
+                    text: take(&mut row, "text")?,
+                    sketch: embedding.and_then(|bytes| index::sketch(&unpack(&bytes))),
+                    created_at: created_at.and_utc().timestamp_micros(),
+                });
+            }
+            if !records.is_empty() {
+                index_records(&mut transaction, &records)?;
+                let numbers: Vec<_> = records.iter().map(|r| r.number.to_string()).collect();
+                transaction.query_drop(format!(
+                    "UPDATE memorbit_records SET indexed = version WHERE number IN ({})",
+                    numbers.join(",")
+                ))?;
+            }
+            transaction.commit()?;
+            Ok(records.len())
+        })?;
+        if found < BATCH {
+            return Ok(());
+        }
+    }
+}
+
+impl Unindexed {
+    fn new(number: i64, record: &Record) -> Self {
+        Self {
+            number,
+            user_id: record.user_id.clone(),
+            agent_id: record.agent_id.clone(),
+            text: record.text.clone(),
+            sketch: record.embedding.as_deref().and_then(index::sketch),
+            created_at: record.created_at.timestamp_micros(),
+        }
+    }
 }
 
 impl Store for MySqlStore {
@@ -242,16 +381,19 @@ impl Store for MySqlStore {
             "valid_from" => record.valid_from.naive_utc(),
         };
         retry(|| {
-            Ok(connection.exec_drop(
+            let mut transaction = connection.start_transaction(TxOpts::default())?;
+            transaction.exec_drop(
                 "INSERT INTO memorbit_records
                     (id, user_id, agent_id, text, source, metadata, embedding, created_at,
-                     updated_at, version, valid_from)
+                     updated_at, version, valid_from, indexed)
                  VALUES (:id, :user_id, :agent_id, :text, :source, :metadata, :embedding,
-                     :created_at, :updated_at, :version, :valid_from)",
+                     :created_at, :updated_at, :version, :valid_from, :version)",
                 &params,
-            )?)
-        })?;
-        Ok(())
+            )?;
+            let number = transaction.last_insert_id().unwrap_or_default().cast_signed();
+            index_records(&mut transaction, &[Unindexed::new(number, record)])?;
+            Ok(transaction.commit()?)
+        })
     }
 
     fn get(&self, id: &str, scope: &Scope) -> Result<Option<Record>> {
@@ -319,7 +461,8 @@ impl Store for MySqlStore {
             transaction.exec_drop(
                 "UPDATE memorbit_records SET
                     text = :text, source = :source, metadata = :metadata, embedding = :embedding,
-                    updated_at = :updated_at, version = :version, valid_from = :valid_from
+                    updated_at = :updated_at, version = :version, valid_from = :valid_from,
+                    indexed = IF(:reindex, :version, indexed)
                  WHERE id = :id",
                 params! {
                     "id" => &current.id,
@@ -330,8 +473,15 @@ impl Store for MySqlStore {
                     "updated_at" => current.updated_at.naive_utc(),
                     "version" => current.version,
                     "valid_from" => current.valid_from.naive_utc(),
+                    "reindex" => changes.text.is_some(),
                 },
             )?;
+            if changes.text.is_some() {
+                let number = "SELECT number FROM memorbit_records WHERE id = ?";
+                let number = transaction.exec_first(number, (&current.id,))?.unwrap_or_default();
+                unindex(&mut transaction, number)?;
+                index_records(&mut transaction, &[Unindexed::new(number, &current)])?;
+            }
             transaction.commit()?;
             Ok(Some(current))
         })
@@ -384,6 +534,84 @@ impl Store for MySqlStore {
             name: take(&mut row, "name")?,
             dimensions: take(&mut row, "dimensions")?,
         })
+    }
+
+    fn search(
+        &self,
+        scope: &Scope,
+        query: &str,
+        embedding: Option<&[f32]>,
+        limit: usize,
+    ) -> Result<Vec<SearchResult>> {
+        let mut connection = self.connection()?;
+        catch_up(&mut connection, &scope.user_id)?;
+        let keys = |word: &str| {
+            let key = |agent_id| index::word_key(&scope.user_id, agent_id, word);
+            // Without an agent both are the same.
+            (key(None), key(scope.agent_id.as_deref()))
+        };
+
+        let sketch = QuerySketch::new(embedding);
+        let sketch_column = if sketch.sketch.is_some() { "sketch" } else { "NULL" };
+        let members = connection.exec_map(
+            format!(
+                "SELECT number, created_at, words, {sketch_column} FROM memorbit_sketches
+                 WHERE scope IN (?, ?)"
+            ),
+            keys(""),
+            |(number, created_at, words, theirs): (_, _, _, Option<Vec<u8>>)| Member {
+                number,
+                created_at,
+                words,
+                similarity: sketch.similarity(theirs.as_deref()),
+            },
+        )?;
+        let mut shortlist = Shortlist::new(members);
+        for word in query_words(query) {
+            let hits: Vec<(i64, u32)> = connection.exec(
+                "SELECT number, count FROM memorbit_words WHERE word IN (?, ?)",
+                keys(&word),
+            )?;
+            shortlist.add_word(&hits);
+        }
+        let count = index::candidates(limit, embedding);
+        let candidates = shortlist.best(count, embedding.is_some());
+
+        let numbers = |numbers: &mut dyn Iterator<Item = i64>| {
+            numbers.map(|number| number.to_string()).collect::<Vec<_>>().join(",")
+        };
+        let mut embeddings: HashMap<i64, Option<Vec<u8>>> = HashMap::new();
+        if embedding.is_some() {
+            for batch in candidates.chunks(1000) {
+                embeddings.extend(connection.query::<(i64, _), _>(format!(
+                    "SELECT number, embedding FROM memorbit_records WHERE number IN ({})",
+                    numbers(&mut batch.iter().map(|candidate| candidate.number))
+                ))?);
+            }
+        }
+        let candidates = candidates.into_iter().map(|candidate| {
+            let theirs = embeddings.remove(&candidate.number).flatten();
+            (candidate, theirs.as_deref().map(unpack))
+        });
+        let ranked = index::rank_candidates(candidates.collect(), embedding, limit);
+        if ranked.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let rows: Vec<Row> = connection.exec(
+            format!(
+                "{SELECT_CURRENT} AND number IN ({})",
+                numbers(&mut ranked.iter().map(|&(number, _)| number))
+            ),
+            params! { "user_id" => &scope.user_id, "agent_id" => &scope.agent_id },
+        )?;
+        let mut records = HashMap::new();
+        for mut row in rows {
+            records.insert(take::<i64>(&mut row, "number")?, to_record(row)?);
+        }
+        let result =
+            |(number, score)| Some(SearchResult { record: records.remove(&number)?, score });
+        Ok(ranked.into_iter().filter_map(result).collect())
     }
 }
 

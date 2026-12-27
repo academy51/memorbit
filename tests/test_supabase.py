@@ -5,13 +5,14 @@ CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN;
 """
 
 import json
+import math
 import uuid
 from pathlib import Path
 
 import pytest
 from conftest import POSTGRES_URL
 
-from memorbit import Memory, PostgresStore
+from memorbit import InMemoryStore, Memory, PostgresStore
 
 ROOT = Path(__file__).parent.parent
 MIGRATIONS = sorted((ROOT / "supabase" / "migrations").glob("*.sql"))
@@ -35,7 +36,7 @@ def test_migrations_make_the_same_tables_as_memorbit():
     """Each SQL file that PostgresStore runs is also a migration, in the same order."""
     ours = [
         (ROOT / "core" / "src" / "stores" / name).read_text()
-        for name in ("postgres.sql", "postgres_upgrades.sql")
+        for name in ("postgres.sql", "postgres_upgrades.sql", "postgres_search_index.sql")
     ]
     assert [text for text in map(Path.read_text, MIGRATIONS) if text in ours] == ours
 
@@ -199,6 +200,37 @@ def test_search_finds_a_small_user_among_many_closer_memories(project):
     for i in range(5):
         project.memory.add(f"flight {i}", user_id=user)
     assert len(project.search(user, "dinner", embed("dinner"))) == 5
+
+
+@pytest.mark.parametrize("size", [SIZE, 300])
+def test_the_server_finds_the_same_with_pgvector(url, size):
+    """PostgresStore compares embeddings in the database when it has pgvector, as
+    here. The databases of the other tests don't."""
+    import psycopg
+    from psycopg.conninfo import make_conninfo
+
+    def embed_length(text):
+        return [0.0 if text == "zero" else math.sin(len(text) * i + 1) for i in range(size)]
+
+    schema = f"pgvector_{size}"
+    with psycopg.connect(url, autocommit=True) as db:
+        db.execute(f"CREATE SCHEMA {schema}")
+    results = []
+    postgres = PostgresStore(make_conninfo(url, options=f"-c search_path={schema}"))
+    for store in (postgres, InMemoryStore()):
+        Memory(store).add("a red cup without embedding", user_id="u1")
+        with Memory(store, embedder=embed_length) as memory:
+            for i in range(30):
+                text = ["zero", "tea", "red tea", "a red dog", "blue", "nothing alike"][i % 6]
+                memory.add(text, user_id="u1", metadata={"i": i})
+            for query in ("red dog", "red", "zero", "xyz"):
+                for limit in (3, 100):
+                    for found in memory.search(query, user_id="u1", limit=limit):
+                        key = (query, limit, found.record.text, found.record.metadata.get("i"))
+                        results.append((store, key, found.score))
+    ours = [(key, pytest.approx(score, abs=1e-5)) for store, key, score in results if store is postgres]
+    assert ours == [(key, score) for store, key, score in results if store is not postgres]
+    assert len(ours) > 80
 
 
 def test_deleting_a_user_deletes_their_memories(project):

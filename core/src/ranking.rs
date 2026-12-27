@@ -7,9 +7,9 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 use crate::{Record, SearchResult};
 
 // Starting values, not tuned against a benchmark.
-const VECTOR_WEIGHT: f64 = 0.7;
-const K1: f64 = 1.5;
-const B: f64 = 0.75;
+pub(crate) const VECTOR_WEIGHT: f64 = 0.7;
+pub(crate) const K1: f64 = 1.5;
+pub(crate) const B: f64 = 0.75;
 
 const STOPWORDS: &str = "a an and are as at be been by can could did do does for from had has \
     have how i in is it its me my of on or our she he should so that the their them they this to \
@@ -33,14 +33,9 @@ pub fn rank_records(
         .into_iter()
         .zip(keyword)
         .map(|(record, keyword)| {
-            let score = match embedding {
-                None => keyword,
-                Some(query) => {
-                    let similarity = record.embedding.as_deref().map_or(0.0, |e| cosine(query, e));
-                    VECTOR_WEIGHT * similarity + (1.0 - VECTOR_WEIGHT) * keyword
-                }
-            };
-            SearchResult { record, score }
+            let similarity =
+                embedding.map(|ours| record.embedding.as_deref().map_or(0.0, |e| cosine(ours, e)));
+            SearchResult { record, score: combine(similarity, keyword) }
         })
         .filter(|result| result.score > 0.0)
         .collect();
@@ -59,62 +54,111 @@ fn tokenize(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn bm25(query: &str, records: &[Record]) -> Vec<f64> {
-    let words: HashSet<String> = tokenize(query).into_iter().collect();
+/// The words of a query that are worth looking for, each once.
+pub(crate) fn query_words(query: &str) -> Vec<String> {
     let stopwords: HashSet<&str> = STOPWORDS.split_whitespace().collect();
-    let mut terms: Vec<&String> =
-        words.iter().filter(|word| !stopwords.contains(word.as_str())).collect();
-    if terms.is_empty() {
-        terms = words.iter().collect();
-    }
+    let mut words = tokenize(query);
     // A fixed order, so that floating point sums are the same on every run.
-    terms.sort();
+    words.sort();
+    words.dedup();
+    if words.iter().any(|word| !stopwords.contains(word.as_str())) {
+        words.retain(|word| !stopwords.contains(word.as_str()));
+    }
+    words
+}
 
+/// How often each word occurs in a text, and how many words it has in all.
+pub(crate) fn count_words(text: &str) -> (HashMap<String, u32>, u32) {
+    let mut counts = HashMap::new();
+    let mut total = 0;
+    for word in tokenize(text) {
+        *counts.entry(word).or_default() += 1;
+        total += 1;
+    }
+    (counts, total)
+}
+
+/// Scores one query word at a time. Common words count less, and so does a word
+/// in a long text.
+pub(crate) struct Bm25 {
+    records: f64,
+    average_length: f64,
+}
+
+impl Bm25 {
+    pub(crate) fn new(records: usize, words: u64) -> Self {
+        let average_length = (words as f64 / (records as f64).max(1.0)).max(1.0);
+        Self { records: records as f64, average_length }
+    }
+
+    /// Returns what each of the records with this word gains. Takes how often it
+    /// occurs in them, and their lengths.
+    pub(crate) fn score(&self, hits: impl ExactSizeIterator<Item = (u32, u32)>) -> Vec<f64> {
+        let containing = hits.len() as f64;
+        let idf = (1.0 + (self.records - containing + 0.5) / (containing + 0.5)).ln();
+        hits.map(|(count, length)| {
+            let count = f64::from(count);
+            let norm = K1 * (1.0 - B + B * f64::from(length) / self.average_length);
+            idf * count * (K1 + 1.0) / (count + norm)
+        })
+        .collect()
+    }
+}
+
+/// The final score. `keyword` is relative to the best match, so from 0 to 1.
+pub(crate) fn combine(similarity: Option<f64>, keyword: f64) -> f64 {
+    match similarity {
+        None => keyword,
+        Some(similarity) => VECTOR_WEIGHT * similarity + (1.0 - VECTOR_WEIGHT) * keyword,
+    }
+}
+
+fn bm25(query: &str, records: &[Record]) -> Vec<f64> {
+    let words = query_words(query);
+    let mut hits: HashMap<&str, Vec<(usize, u32)>> =
+        words.iter().map(|word| (word.as_str(), Vec::new())).collect();
     let mut lengths = Vec::with_capacity(records.len());
-    let mut counts: HashMap<&str, Vec<(usize, f64)>> =
-        terms.iter().map(|term| (term.as_str(), Vec::new())).collect();
     for (i, record) in records.iter().enumerate() {
-        let tokens = tokenize(&record.text);
-        lengths.push(tokens.len() as f64);
-        for token in &tokens {
-            if let Some(hits) = counts.get_mut(token.as_str()) {
-                match hits.last_mut() {
-                    Some((last, count)) if *last == i => *count += 1.0,
-                    _ => hits.push((i, 1.0)),
-                }
-            }
+        let (counts, length) = count_words(&record.text);
+        lengths.push(length);
+        for (word, hits) in &mut hits {
+            hits.extend(counts.get(*word).map(|&count| (i, count)));
         }
     }
-
-    let total = records.len() as f64;
-    let average = (lengths.iter().sum::<f64>() / total.max(1.0)).max(1.0);
+    let bm25 = Bm25::new(records.len(), lengths.iter().map(|&length| u64::from(length)).sum());
     let mut scores = vec![0.0; records.len()];
-    for term in terms {
-        let hits = &counts[term.as_str()];
-        let containing = hits.len() as f64;
-        let idf = (1.0 + (total - containing + 0.5) / (containing + 0.5)).ln();
-        for &(i, count) in hits {
-            let norm = K1 * (1.0 - B + B * lengths[i] / average);
-            scores[i] += idf * count * (K1 + 1.0) / (count + norm);
+    for word in &words {
+        let hits = &hits[word.as_str()];
+        let gains = bm25.score(hits.iter().map(|&(i, count)| (count, lengths[i])));
+        for (&(i, _), gain) in hits.iter().zip(gains) {
+            scores[i] += gain;
         }
     }
     scores
 }
 
-fn cosine(a: &[f32], b: &[f32]) -> f64 {
+/// How alike two embeddings are, from 0 to 1.
+pub(crate) fn cosine(a: &[f32], b: &[f32]) -> f64 {
     // Memory refuses to mix models, but a store may be filled in other ways.
     if a.len() != b.len() {
         return 0.0;
     }
-    let (mut dot, mut a_squared, mut b_squared) = (0.0, 0.0, 0.0);
-    for (&x, &y) in a.iter().zip(b) {
-        let (x, y) = (f64::from(x), f64::from(y));
-        dot += x * y;
-        a_squared += x * x;
-        b_squared += y * y;
+    let norm = (f64::from(dot(a, a)) * f64::from(dot(b, b))).sqrt();
+    if norm > 0.0 { (f64::from(dot(a, b)) / norm).clamp(0.0, 1.0) } else { 0.0 }
+}
+
+/// Adds in 16 separate sums, which the compiler turns into vector instructions.
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let (a_chunks, a_rest) = a.as_chunks::<16>();
+    let (b_chunks, b_rest) = b.as_chunks::<16>();
+    let mut sums = [0.0; 16];
+    for (a, b) in a_chunks.iter().zip(b_chunks) {
+        for i in 0..16 {
+            sums[i] += a[i] * b[i];
+        }
     }
-    let norm = (a_squared * b_squared).sqrt();
-    if norm > 0.0 { (dot / norm).clamp(0.0, 1.0) } else { 0.0 }
+    let rest: f32 = a_rest.iter().zip(b_rest).map(|(a, b)| a * b).sum();
+    sums.iter().sum::<f32>() + rest
 }
 
 #[cfg(test)]

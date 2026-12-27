@@ -19,5 +19,7 @@ Nothing has been released on PyPI yet. The code on `main` has:
   Agent Framework and CrewAI, and plain tools for others.
 - `memorbit-mcp`, a memory for Claude Code, Cursor and other coding agents.
 - Databases made by an older version upgrade themselves when opened.
+- Searches in SQLite, Postgres, MySQL and MariaDB use an index instead of reading all
+  of a user's memories.
 - A Supabase extension that lets signed-in users read, search and delete their own
   memories.

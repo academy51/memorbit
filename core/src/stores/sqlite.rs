@@ -6,11 +6,16 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::types::Type;
 use rusqlite::{
-    Connection, ErrorCode, OptionalExtension, Row, Transaction, TransactionBehavior, params,
+    CachedStatement, Connection, ErrorCode, OptionalExtension, Row, ToSql, Transaction,
+    TransactionBehavior, params,
 };
 
-use super::{pack, unpack, upgrades};
-use crate::{Changes, EmbeddingModel, Error, Metadata, Record, Result, Revision, Scope, Store};
+use super::index::{Member, QuerySketch, Shortlist};
+use super::{index, pack, unpack, upgrades};
+use crate::ranking::{count_words, query_words};
+use crate::{
+    Changes, EmbeddingModel, Error, Metadata, Record, Result, Revision, Scope, SearchResult, Store,
+};
 
 // Replaced versions live in their own table, so searches never read them, and
 // the foreign key deletes them together with their record.
@@ -48,8 +53,36 @@ CREATE TABLE IF NOT EXISTS memorbit_embedding (
     dimensions INTEGER NOT NULL
 );
 ";
+
+// See index.rs. A record's number stands for its id, and "indexed" is the version
+// of the record that the index has. It falls behind when an older memorbit, which
+// has no index, is still writing. The next search of that user then catches up.
+const SEARCH_INDEX: &str = "
+ALTER TABLE memorbit_records ADD COLUMN number INTEGER;
+ALTER TABLE memorbit_records ADD COLUMN indexed INTEGER;
+CREATE UNIQUE INDEX memorbit_records_number ON memorbit_records (number);
+CREATE INDEX memorbit_records_unindexed
+    ON memorbit_records (user_id) WHERE indexed IS NOT version;
+CREATE TABLE memorbit_words (
+    word INTEGER NOT NULL,
+    number INTEGER NOT NULL REFERENCES memorbit_records (number) ON DELETE CASCADE,
+    count INTEGER NOT NULL,
+    PRIMARY KEY (word, number)
+) WITHOUT ROWID;
+CREATE INDEX memorbit_words_number ON memorbit_words (number);
+CREATE TABLE memorbit_sketches (
+    scope INTEGER NOT NULL,
+    number INTEGER NOT NULL REFERENCES memorbit_records (number) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    words INTEGER NOT NULL,
+    sketch BLOB,
+    PRIMARY KEY (scope, number)
+) WITHOUT ROWID;
+CREATE INDEX memorbit_sketches_number ON memorbit_sketches (number);
+";
 /// See upgrades.rs.
-const UPGRADES: [fn(&Transaction<'_>) -> rusqlite::Result<()>; 1] = [create_tables];
+const UPGRADES: [fn(&Transaction<'_>) -> rusqlite::Result<()>; 2] =
+    [create_tables, |transaction| transaction.execute_batch(SEARCH_INDEX)];
 
 const SELECT_CURRENT: &str = "
 SELECT id, user_id, agent_id, text, source, metadata, embedding, created_at, updated_at,
@@ -147,9 +180,74 @@ fn has_column(connection: &Connection, table: &str, column: &str) -> rusqlite::R
         .exists(params![table, column])
 }
 
+/// Brings the index up to date with a record that was just saved.
+fn index_record(transaction: &Transaction<'_>, id: &str) -> rusqlite::Result<()> {
+    let run = |sql, params: &[&dyn ToSql]| transaction.prepare_cached(sql)?.execute(params);
+    let mut find = transaction.prepare_cached(
+        "SELECT user_id, agent_id, text, embedding, created_at, number
+         FROM memorbit_records WHERE id = ?1",
+    )?;
+    let mut rows = find.query([id])?;
+    let Some(row) = rows.next()? else { return Ok(()) };
+    let (user_id, agent_id): (String, Option<String>) = (row.get(0)?, row.get(1)?);
+    let (counts, words) = count_words(row.get_ref(2)?.as_str()?);
+    let sketch = row.get_ref(3)?.as_blob_or_null()?.and_then(|bytes| index::sketch(&unpack(bytes)));
+    let created_at = to_time(row, "created_at")?.timestamp_micros();
+
+    let number = match row.get("number")? {
+        Some(number) => number,
+        None => transaction
+            .prepare_cached("SELECT coalesce(max(number), 0) + 1 FROM memorbit_records")?
+            .query_row([], |row| row.get::<_, i64>(0))?,
+    };
+    // A new number can have entries too, if something without foreign keys, such as
+    // the sqlite3 shell, deleted the record that had it before.
+    run("DELETE FROM memorbit_words WHERE number = ?1", &[&number])?;
+    run("DELETE FROM memorbit_sketches WHERE number = ?1", &[&number])?;
+    run(
+        "UPDATE memorbit_records SET number = ?2, indexed = version WHERE id = ?1",
+        &[&id, &number],
+    )?;
+    let key = |word: &str| index::word_key(&user_id, agent_id.as_deref(), word);
+    for (word, count) in counts {
+        run(
+            "INSERT INTO memorbit_words (word, number, count) VALUES (?1, ?2, ?3)",
+            &[&key(&word), &number, &count],
+        )?;
+    }
+    run(
+        "INSERT INTO memorbit_sketches (scope, number, created_at, words, sketch)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        &[&key(""), &number, &created_at, &words, &sketch],
+    )?;
+    Ok(())
+}
+
+/// Indexes what an older memorbit has written for this user.
+fn catch_up(connection: &mut Connection, user_id: &str) -> Result<()> {
+    const UNINDEXED: &str = "FROM memorbit_records WHERE user_id = ?1 AND indexed IS NOT version";
+    let found = |connection: &Connection| {
+        connection.prepare_cached(&format!("SELECT 1 {UNINDEXED} LIMIT 1"))?.exists([user_id])
+    };
+    if !found(connection)? {
+        return Ok(());
+    }
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let ids: Vec<String> = transaction
+        .prepare(&format!("SELECT id {UNINDEXED} ORDER BY created_at"))?
+        .query_map([user_id], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    for id in ids {
+        index_record(&transaction, &id)?;
+    }
+    Ok(transaction.commit()?)
+}
+
 impl Store for SqliteStore {
     fn insert(&self, record: &Record) -> Result<()> {
-        self.lock().execute(
+        let mut connection = self.lock();
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        transaction.execute(
             "INSERT INTO memorbit_records
                 (id, user_id, agent_id, text, metadata, embedding, created_at, updated_at,
                  version, valid_from, source)
@@ -168,7 +266,8 @@ impl Store for SqliteStore {
                 record.source,
             ],
         )?;
-        Ok(())
+        index_record(&transaction, &record.id)?;
+        Ok(transaction.commit()?)
     }
 
     fn get(&self, id: &str, scope: &Scope) -> Result<Option<Record>> {
@@ -252,6 +351,9 @@ impl Store for SqliteStore {
                 current.source,
             ],
         )?;
+        if changes.text.is_some() {
+            index_record(&transaction, &current.id)?;
+        }
         transaction.commit()?;
         Ok(Some(current))
     }
@@ -284,6 +386,71 @@ impl Store for SqliteStore {
             Ok(EmbeddingModel { name: row.get(0)?, dimensions: row.get(1)? })
         })?)
     }
+
+    fn search(
+        &self,
+        scope: &Scope,
+        query: &str,
+        embedding: Option<&[f32]>,
+        limit: usize,
+    ) -> Result<Vec<SearchResult>> {
+        let mut connection = self.lock();
+        catch_up(&mut connection, &scope.user_id)?;
+        // One transaction, so that every step sees the same memories.
+        let connection = connection.transaction()?;
+        let keys = |word: &str| {
+            let key = |agent_id| index::word_key(&scope.user_id, agent_id, word);
+            // Without an agent both are the same.
+            [key(None), key(scope.agent_id.as_deref())]
+        };
+
+        let sketch = QuerySketch::new(embedding);
+        let members = connection
+            .prepare_cached(
+                "SELECT number, created_at, words, sketch FROM memorbit_sketches
+                 WHERE scope IN (?1, ?2)",
+            )?
+            .query_map(keys(""), |row| {
+                Ok(Member {
+                    number: row.get(0)?,
+                    created_at: row.get(1)?,
+                    words: row.get(2)?,
+                    similarity: sketch.similarity(row.get_ref(3)?.as_blob_or_null()?),
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        let mut shortlist = Shortlist::new(members);
+        for word in query_words(query) {
+            let hits: Vec<_> = connection
+                .prepare_cached("SELECT number, count FROM memorbit_words WHERE word IN (?1, ?2)")?
+                .query_map(keys(&word), |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+            shortlist.add_word(&hits);
+        }
+        let count = index::candidates(limit, embedding);
+
+        let mut find: CachedStatement<'_> = connection
+            .prepare_cached("SELECT embedding FROM memorbit_records WHERE number = ?1")?;
+        let mut candidates = Vec::new();
+        for candidate in shortlist.best(count, embedding.is_some()) {
+            let mut theirs = None;
+            if embedding.is_some() {
+                let read = |row: &Row<'_>| Ok(row.get_ref(0)?.as_blob_or_null()?.map(unpack));
+                theirs = find.query_row([candidate.number], read).optional()?.flatten();
+            }
+            candidates.push((candidate, theirs));
+        }
+
+        let mut get = connection.prepare_cached(&format!("{SELECT_CURRENT} AND number = ?3"))?;
+        let mut results = Vec::new();
+        for (number, score) in index::rank_candidates(candidates, embedding, limit) {
+            let params = params![scope.user_id, scope.agent_id, number];
+            if let Some(record) = get.query_row(params, to_record).optional()? {
+                results.push(SearchResult { record, score });
+            }
+        }
+        Ok(results)
+    }
 }
 
 impl From<rusqlite::Error> for Error {
@@ -301,10 +468,11 @@ fn to_text(time: DateTime<Utc>) -> String {
     time.to_rfc3339_opts(SecondsFormat::Micros, true)
 }
 
+fn to_time(row: &Row<'_>, column: &str) -> rusqlite::Result<DateTime<Utc>> {
+    row.get::<_, String>(column)?.parse().map_err(|error| invalid(row, column, error))
+}
+
 fn to_record(row: &Row<'_>) -> rusqlite::Result<Record> {
-    let time = |column: &str| -> rusqlite::Result<DateTime<Utc>> {
-        row.get::<_, String>(column)?.parse().map_err(|error| invalid(row, column, error))
-    };
     Ok(Record {
         id: row.get("id")?,
         user_id: row.get("user_id")?,
@@ -314,13 +482,13 @@ fn to_record(row: &Row<'_>) -> rusqlite::Result<Record> {
         metadata: serde_json::from_str(&row.get::<_, String>("metadata")?)
             .map_err(|error| invalid(row, "metadata", error))?,
         embedding: row.get::<_, Option<Vec<u8>>>("embedding")?.as_deref().map(unpack),
-        created_at: time("created_at")?,
-        updated_at: time("updated_at")?,
+        created_at: to_time(row, "created_at")?,
+        updated_at: to_time(row, "updated_at")?,
         version: row.get("version")?,
-        valid_from: time("valid_from")?,
+        valid_from: to_time(row, "valid_from")?,
         valid_to: match row.get::<_, Option<String>>("valid_to")? {
             None => None,
-            Some(_) => Some(time("valid_to")?),
+            Some(_) => Some(to_time(row, "valid_to")?),
         },
     })
 }
