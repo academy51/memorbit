@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from datetime import datetime
 
 from ._core import Changes, rank_records
 from ._models import EmbeddingModel, Record, Scope, SearchResult
@@ -13,6 +14,9 @@ class CustomStore(ABC):
     the user_id must match, and the agent_id must be null or match. A record
     outside the scope is treated like one that does not exist. Only history
     returns replaced versions; everything else sees current ones.
+
+    A record whose expires_at has passed is also treated like one that does not
+    exist, except by history and the methods that delete.
 
     Memory may call these methods from any thread.
     """
@@ -48,6 +52,13 @@ class CustomStore(ABC):
     @abstractmethod
     def delete_all(self, user_id: str, agent_id: str | None) -> int:
         """Delete all of a user's records, or only those owned by one agent.
+
+        Delete their versions too. Return the number of records, not versions.
+        """
+
+    @abstractmethod
+    def delete_expired(self, now: datetime) -> int:
+        """Delete every record, of any user, whose expires_at is now or earlier.
 
         Delete their versions too. Return the number of records, not versions.
         """

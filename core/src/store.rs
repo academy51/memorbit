@@ -49,9 +49,15 @@ pub struct Record {
     pub valid_from: DateTime<Utc>,
     /// When newer text replaced it. `None` for the current version.
     pub valid_to: Option<DateTime<Utc>>,
+    /// When this memory stops being found. `None` for never, and for replaced versions.
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 impl Record {
+    pub fn is_expired(&self, now: DateTime<Utc>) -> bool {
+        self.expires_at.is_some_and(|end| end <= now)
+    }
+
     /// Works out what an update should store. Backends call this on the current
     /// record, inside the same transaction that saves the result.
     pub fn revise(self, changes: &Changes) -> Revision {
@@ -59,6 +65,9 @@ impl Record {
         current.updated_at = changes.updated_at;
         if let Some(metadata) = &changes.metadata {
             current.metadata = metadata.clone();
+        }
+        if let Some(expires_at) = changes.expires_at {
+            current.expires_at = expires_at;
         }
         let mut replaced = None;
         if let Some(new) = &changes.text {
@@ -70,7 +79,7 @@ impl Record {
                 current.source = new.source.clone();
                 current.version += 1;
                 current.valid_from = now;
-                replaced = Some(Self { valid_to: Some(now), ..self });
+                replaced = Some(Self { valid_to: Some(now), expires_at: None, ..self });
             }
         }
         Revision { current, replaced }
@@ -91,6 +100,8 @@ pub struct Changes {
     pub updated_at: DateTime<Utc>,
     pub text: Option<NewText>,
     pub metadata: Option<Metadata>,
+    /// `Some(None)` makes the memory last.
+    pub expires_at: Option<Option<DateTime<Utc>>>,
 }
 
 /// New text always replaces the embedding and the source too, since the old ones
@@ -121,6 +132,10 @@ pub struct SearchResult {
 /// Every method that takes a [`Scope`] must enforce it inside the storage
 /// query. A record outside the scope is treated like one that does not exist.
 /// Only `history` returns replaced versions; everything else sees current ones.
+///
+/// `get`, `recent`, `update` and `search` treat an expired record as if it did not
+/// exist, also inside the query, so that a limit counts only what is returned.
+/// `history` and the deletes still reach it until `delete_expired` removes it.
 pub trait Store: Send + Sync {
     /// Saves a new record. Fails if the id is taken, whoever owns it.
     fn insert(&self, record: &Record) -> Result<()>;
@@ -144,6 +159,10 @@ pub trait Store: Send + Sync {
     /// Deletes all of a user's records with all their versions, or only those
     /// owned by one agent. Returns the number of records, not versions.
     fn delete_all(&self, user_id: &str, agent_id: Option<&str>) -> Result<u64>;
+
+    /// Deletes the records of all users that had expired by `now`, with all their
+    /// versions. Returns the number of records.
+    fn delete_expired(&self, now: DateTime<Utc>) -> Result<u64>;
 
     /// Saves the embedding model if the store has none yet, and returns the saved
     /// one. The caller compares the two.

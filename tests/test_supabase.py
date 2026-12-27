@@ -7,6 +7,7 @@ CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN;
 import json
 import math
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -36,7 +37,12 @@ def test_migrations_make_the_same_tables_as_memorbit():
     """Each SQL file that PostgresStore runs is also a migration, in the same order."""
     ours = [
         (ROOT / "core" / "src" / "stores" / name).read_text()
-        for name in ("postgres.sql", "postgres_upgrades.sql", "postgres_search_index.sql")
+        for name in (
+            "postgres.sql",
+            "postgres_upgrades.sql",
+            "postgres_search_index.sql",
+            "postgres_expiry.sql",
+        )
     ]
     assert [text for text in map(Path.read_text, MIGRATIONS) if text in ours] == ours
 
@@ -103,6 +109,10 @@ def project(url):
         project.memory.close()
 
 
+def in_an_hour():
+    return datetime.now(timezone.utc) + timedelta(hours=1)
+
+
 def embed(text):
     """A toy embedder where food and travel point in different directions."""
     vector = [0.001] * SIZE
@@ -159,6 +169,21 @@ def test_visitors_who_are_not_signed_in_get_nothing(project, sql):
 
     with pytest.raises(InsufficientPrivilege):
         project.run_as(None, sql, role="anon")
+
+
+def test_expired_memories_are_hidden(project):
+    user = project.new_user()
+    kept = project.memory.add("pizza", user_id=user, expires_at=in_an_hour())
+    expired = project.memory.add("pizza today", user_id=user)
+    project.memory.update(expired.id, user_id=user, text="pizza tonight")
+    project.db.execute(
+        "UPDATE memorbit_records SET expires_at = now() WHERE id = %s", (expired.id,)
+    )
+    assert project.run_as(user, "SELECT id FROM memorbit_records") == [(kept.id,)]
+    assert project.run_as(user, "SELECT text FROM memorbit_history") == []
+    assert project.search(user, "pizza", embed("pizza")) == ["pizza"]
+    assert project.search(user, "pizza", limit=1) == ["pizza"]
+    assert project.memory.forget_expired() == 1
 
 
 def test_a_token_without_a_user_finds_nothing(project):

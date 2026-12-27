@@ -80,18 +80,34 @@ CREATE TABLE memorbit_sketches (
 ) WITHOUT ROWID;
 CREATE INDEX memorbit_sketches_number ON memorbit_sketches (number);
 ";
+
+/// When a memory stops being found. Null means never.
+const EXPIRY: &str = "
+ALTER TABLE memorbit_records ADD COLUMN expires_at TEXT;
+CREATE INDEX memorbit_records_expiry
+    ON memorbit_records (expires_at) WHERE expires_at IS NOT NULL;
+CREATE INDEX memorbit_records_user_expiry
+    ON memorbit_records (user_id, expires_at) WHERE expires_at IS NOT NULL;
+";
+
 /// See upgrades.rs.
-const UPGRADES: [fn(&Transaction<'_>) -> rusqlite::Result<()>; 2] =
-    [create_tables, |transaction| transaction.execute_batch(SEARCH_INDEX)];
+const UPGRADES: [fn(&Transaction<'_>) -> rusqlite::Result<()>; 3] = [
+    create_tables,
+    |transaction| transaction.execute_batch(SEARCH_INDEX),
+    |transaction| transaction.execute_batch(EXPIRY),
+];
 
 const SELECT_CURRENT: &str = "
 SELECT id, user_id, agent_id, text, source, metadata, embedding, created_at, updated_at,
-       version, valid_from, NULL AS valid_to
+       version, valid_from, NULL AS valid_to, expires_at
 FROM memorbit_records
 WHERE user_id = ?1 AND (agent_id IS NULL OR agent_id = ?2)";
+/// Leaves out what has expired. SQLite's own clock stops at milliseconds, which is
+/// close enough here.
+const LIVE: &str = "AND (expires_at IS NULL OR expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))";
 const SELECT_REPLACED: &str = "
 SELECT r.id, r.user_id, r.agent_id, h.text, h.source, h.metadata, h.embedding,
-       r.created_at, h.updated_at, h.version, h.valid_from, h.valid_to
+       r.created_at, h.updated_at, h.version, h.valid_from, h.valid_to, NULL
 FROM memorbit_history h JOIN memorbit_records r ON r.id = h.id
 WHERE r.user_id = ?1 AND (r.agent_id IS NULL OR r.agent_id = ?2)";
 
@@ -250,8 +266,8 @@ impl Store for SqliteStore {
         transaction.execute(
             "INSERT INTO memorbit_records
                 (id, user_id, agent_id, text, metadata, embedding, created_at, updated_at,
-                 version, valid_from, source)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                 version, valid_from, source, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 record.id,
                 record.user_id,
@@ -264,6 +280,7 @@ impl Store for SqliteStore {
                 record.version,
                 to_text(record.valid_from),
                 record.source,
+                record.expires_at.map(to_text),
             ],
         )?;
         index_record(&transaction, &record.id)?;
@@ -274,7 +291,7 @@ impl Store for SqliteStore {
         Ok(self
             .lock()
             .query_row(
-                &format!("{SELECT_CURRENT} AND id = ?3"),
+                &format!("{SELECT_CURRENT} {LIVE} AND id = ?3"),
                 params![scope.user_id, scope.agent_id, id],
                 to_record,
             )
@@ -286,7 +303,7 @@ impl Store for SqliteStore {
         let limit = limit.map_or(-1, |limit| i64::try_from(limit).unwrap_or(i64::MAX));
         let connection = self.lock();
         let mut statement = connection.prepare_cached(&format!(
-            "{SELECT_CURRENT} ORDER BY created_at DESC, id DESC LIMIT ?3"
+            "{SELECT_CURRENT} {LIVE} ORDER BY created_at DESC, id DESC LIMIT ?3"
         ))?;
         let rows = statement.query_map(params![scope.user_id, scope.agent_id, limit], to_record)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -309,7 +326,7 @@ impl Store for SqliteStore {
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let found = transaction
             .query_row(
-                &format!("{SELECT_CURRENT} AND id = ?3"),
+                &format!("{SELECT_CURRENT} {LIVE} AND id = ?3"),
                 params![scope.user_id, scope.agent_id, id],
                 to_record,
             )
@@ -338,7 +355,7 @@ impl Store for SqliteStore {
         transaction.execute(
             "UPDATE memorbit_records SET
                 text = ?2, metadata = ?3, embedding = ?4, updated_at = ?5, version = ?6,
-                valid_from = ?7, source = ?8
+                valid_from = ?7, source = ?8, expires_at = ?9
              WHERE id = ?1",
             params![
                 current.id,
@@ -349,6 +366,7 @@ impl Store for SqliteStore {
                 current.version,
                 to_text(current.valid_from),
                 current.source,
+                current.expires_at.map(to_text),
             ],
         )?;
         if changes.text.is_some() {
@@ -372,6 +390,13 @@ impl Store for SqliteStore {
             "DELETE FROM memorbit_records WHERE user_id = ?1 AND (?2 IS NULL OR agent_id = ?2)",
             params![user_id, agent_id],
         )?;
+        Ok(deleted as u64)
+    }
+
+    fn delete_expired(&self, now: DateTime<Utc>) -> Result<u64> {
+        let deleted = self
+            .lock()
+            .execute("DELETE FROM memorbit_records WHERE expires_at <= ?1", [to_text(now)])?;
         Ok(deleted as u64)
     }
 
@@ -405,12 +430,16 @@ impl Store for SqliteStore {
         };
 
         let sketch = QuerySketch::new(embedding);
+        let [shared, own] = keys("");
         let members = connection
             .prepare_cached(
                 "SELECT number, created_at, words, sketch FROM memorbit_sketches
-                 WHERE scope IN (?1, ?2)",
+                 WHERE scope IN (?1, ?2) AND number NOT IN (
+                     SELECT number FROM memorbit_records
+                     WHERE user_id = ?3 AND expires_at <= ?4 AND number IS NOT NULL
+                 )",
             )?
-            .query_map(keys(""), |row| {
+            .query_map(params![shared, own, scope.user_id, to_text(Utc::now())], |row| {
                 Ok(Member {
                     number: row.get(0)?,
                     created_at: row.get(1)?,
@@ -441,7 +470,8 @@ impl Store for SqliteStore {
             candidates.push((candidate, theirs));
         }
 
-        let mut get = connection.prepare_cached(&format!("{SELECT_CURRENT} AND number = ?3"))?;
+        let mut get =
+            connection.prepare_cached(&format!("{SELECT_CURRENT} {LIVE} AND number = ?3"))?;
         let mut results = Vec::new();
         for (number, score) in index::rank_candidates(candidates, embedding, limit) {
             let params = params![scope.user_id, scope.agent_id, number];
@@ -473,6 +503,10 @@ fn to_time(row: &Row<'_>, column: &str) -> rusqlite::Result<DateTime<Utc>> {
 }
 
 fn to_record(row: &Row<'_>) -> rusqlite::Result<Record> {
+    let optional_time = |column: &str| match row.get::<_, Option<String>>(column)? {
+        None => Ok(None),
+        Some(_) => to_time(row, column).map(Some),
+    };
     Ok(Record {
         id: row.get("id")?,
         user_id: row.get("user_id")?,
@@ -486,10 +520,8 @@ fn to_record(row: &Row<'_>) -> rusqlite::Result<Record> {
         updated_at: to_time(row, "updated_at")?,
         version: row.get("version")?,
         valid_from: to_time(row, "valid_from")?,
-        valid_to: match row.get::<_, Option<String>>("valid_to")? {
-            None => None,
-            Some(_) => Some(to_time(row, "valid_to")?),
-        },
+        valid_to: optional_time("valid_to")?,
+        expires_at: optional_time("expires_at")?,
     })
 }
 

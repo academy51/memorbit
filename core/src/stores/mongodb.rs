@@ -25,7 +25,7 @@ const DUPLICATE_KEY: i32 = 11000;
 
 pub struct MongoOptions {
     pub max_connections: u32,
-    /// Turn off if the index exists and the connecting user may not create one.
+    /// Turn off if the indexes exist and the connecting user may not create them.
     pub create_index: bool,
 }
 
@@ -63,12 +63,14 @@ impl MongoStore {
         if options.create_index {
             let keys = doc! { "user_id": 1, "agent_id": 1, "created_at": -1, "_id": -1 };
             store.records.create_index(IndexModel::builder().keys(keys).build()).run()?;
+            let keys = doc! { "expires_at": 1 };
+            store.records.create_index(IndexModel::builder().keys(keys).build()).run()?;
         }
         Ok(store)
     }
 
     fn find_current(&self, id: &str, scope: &Scope) -> Result<Option<Document>> {
-        let mut filter = in_scope(scope);
+        let mut filter = visible(scope);
         filter.insert("_id", id);
         Ok(self.records.find_one(filter).projection(doc! { "history": 0 }).run()?)
     }
@@ -84,6 +86,7 @@ impl Store for MongoStore {
             "created_at": record.created_at.timestamp_micros(),
             "revision": 1_i64,
             "history": [],
+            "expires_at": micros(record.expires_at),
         });
         self.records.insert_one(document).run()?;
         Ok(())
@@ -98,7 +101,7 @@ impl Store for MongoStore {
         let limit = limit.map_or(0, |limit| i64::try_from(limit).unwrap_or(i64::MAX));
         let found = self
             .records
-            .find(in_scope(scope))
+            .find(visible(scope))
             .projection(doc! { "history": 0 })
             .sort(doc! { "created_at": -1, "_id": -1 })
             .limit(limit)
@@ -127,8 +130,9 @@ impl Store for MongoStore {
             let Some(document) = self.find_current(id, scope)? else { return Ok(None) };
             let revision = document.get_i64("revision").map_err(Error::storage)?;
             let Revision { current, replaced } = to_record(&document)?.revise(changes);
-            let mut change =
-                doc! { "$set": version_fields(&current)?, "$inc": { "revision": 1_i64 } };
+            let mut fields = version_fields(&current)?;
+            fields.insert("expires_at", micros(current.expires_at));
+            let mut change = doc! { "$set": fields, "$inc": { "revision": 1_i64 } };
             if let Some(old) = replaced {
                 change.insert("$push", doc! { "history": version_fields(&old)? });
             }
@@ -150,6 +154,12 @@ impl Store for MongoStore {
         if let Some(agent_id) = agent_id {
             filter.insert("agent_id", agent_id);
         }
+        Ok(self.records.delete_many(filter).run()?.deleted_count)
+    }
+
+    fn delete_expired(&self, now: DateTime<Utc>) -> Result<u64> {
+        // Comparing with a number leaves out the null of memories that last.
+        let filter = doc! { "expires_at": { "$lte": now.timestamp_micros() } };
         Ok(self.records.delete_many(filter).run()?.deleted_count)
     }
 
@@ -192,6 +202,14 @@ fn in_scope(scope: &Scope) -> Document {
     doc! { "user_id": &scope.user_id, "agent_id": { "$in": agents } }
 }
 
+/// The memories in scope that have not expired. A missing field counts as null.
+fn visible(scope: &Scope) -> Document {
+    let mut filter = in_scope(scope);
+    let now = Utc::now().timestamp_micros();
+    filter.insert("$or", vec![doc! { "expires_at": null }, doc! { "expires_at": { "$gt": now } }]);
+    filter
+}
+
 /// The fields that can differ between versions of one memory.
 fn version_fields(record: &Record) -> Result<Document> {
     let embedding = record
@@ -206,7 +224,7 @@ fn version_fields(record: &Record) -> Result<Document> {
         "updated_at": record.updated_at.timestamp_micros(),
         "version": record.version,
         "valid_from": record.valid_from.timestamp_micros(),
-        "valid_to": record.valid_to.map(|time| time.timestamp_micros()),
+        "valid_to": micros(record.valid_to),
     })
 }
 
@@ -225,8 +243,10 @@ fn to_record(document: &Document) -> Result<Record> {
         version: 0,
         valid_from: DateTime::default(),
         valid_to: None,
+        expires_at: None,
     };
-    to_version(document, &owner)
+    let expires_at = optional_time(document, "expires_at")?;
+    Ok(Record { expires_at, ..to_version(document, &owner)? })
 }
 
 /// Reads one version of the memory that `owner` belongs to.
@@ -243,10 +263,8 @@ fn to_version(document: &Document, owner: &Record) -> Result<Record> {
         embedding: document.get_binary_generic("embedding").ok().map(|bytes| unpack(bytes)),
         version: document.get_i32("version").map_err(Error::storage)?,
         valid_from: time(document, "valid_from")?,
-        valid_to: match document.get("valid_to") {
-            None | Some(Bson::Null) => None,
-            Some(_) => Some(time(document, "valid_to")?),
-        },
+        valid_to: optional_time(document, "valid_to")?,
+        expires_at: None,
     })
 }
 
@@ -261,6 +279,17 @@ fn text(document: &Document, name: &str) -> Result<String> {
 fn time(document: &Document, name: &str) -> Result<DateTime<Utc>> {
     let micros = document.get_i64(name).map_err(Error::storage)?;
     DateTime::from_timestamp_micros(micros).ok_or_else(|| unreadable(name))
+}
+
+fn optional_time(document: &Document, name: &str) -> Result<Option<DateTime<Utc>>> {
+    match document.get(name) {
+        None | Some(Bson::Null) => Ok(None),
+        Some(_) => time(document, name).map(Some),
+    }
+}
+
+fn micros(time: Option<DateTime<Utc>>) -> Option<i64> {
+    time.map(|time| time.timestamp_micros())
 }
 
 fn unreadable(name: &str) -> Error {

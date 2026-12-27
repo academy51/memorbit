@@ -16,6 +16,8 @@ Nothing has been released on PyPI yet. The code on `main` has:
   database you connect in Python.
 - Learning from conversations with any language model: `learn` checks each fact against
   the user's own words before saving it, and `merge_duplicates` cleans up repeats.
+- Memories that expire: give one an `expires_at`, and it is no longer found after that.
+  `forget_expired` deletes what has expired.
 - `AsyncMemory`, with the same methods for async code.
 - Connections to LangChain, LangGraph, A2A, Strands, Google ADK, LlamaIndex, Microsoft
   Agent Framework and CrewAI, and plain tools for others.

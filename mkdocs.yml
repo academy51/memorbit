@@ -28,6 +28,7 @@ nav:
       - chat-agent.md
   - Guides:
       - learning.md
+      - expiry.md
       - async.md
       - frameworks.md
       - coding-agents.md

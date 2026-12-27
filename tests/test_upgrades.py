@@ -14,7 +14,7 @@ from conftest import mysql_connect, mysql_database
 from memorbit import Memory, MySQLStore, PostgresStore, SQLiteStore, StorageError
 
 ROOT = Path(__file__).parent.parent
-VERSION = 2
+VERSION = 3
 OLD_ROWS = """
 INSERT INTO memorbit_records
     (id, user_id, agent_id, text, metadata, created_at, updated_at, version, valid_from)

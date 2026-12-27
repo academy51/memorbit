@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -23,6 +24,32 @@ const MATCHES_PER_FACT: usize = 5;
 const NEWEST: usize = 20;
 /// How many memories the model looks through at once for duplicates.
 const MERGE_BATCH: usize = 200;
+
+/// What [`Memory::add_with`] can save besides the text.
+#[derive(Clone, Debug, Default)]
+pub struct AddOptions<'a> {
+    /// A UUID of your own, or `None` for a random one. Adding fails if the store
+    /// already has it, even for another user, so make it random or derive it from
+    /// the user. The record holds it without hyphens.
+    pub id: Option<&'a str>,
+    /// The original message. Dropped unless [`Memory::keep_sources`] is on.
+    pub source: Option<&'a str>,
+    pub metadata: Metadata,
+    /// When the memory stops being found. `None` for never.
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+/// What [`Memory::update_with`] changes. `None` leaves a field as it is.
+#[derive(Clone, Debug, Default)]
+pub struct UpdateOptions<'a> {
+    pub text: Option<&'a str>,
+    /// The original message the new text came from. Dropped unless
+    /// [`Memory::keep_sources`] is on.
+    pub source: Option<&'a str>,
+    pub metadata: Option<Metadata>,
+    /// `Some(None)` makes the memory last.
+    pub expires_at: Option<Option<DateTime<Utc>>>,
+}
 
 /// Long-term memory for agents, scoped by user and, optionally, by agent.
 ///
@@ -82,42 +109,24 @@ impl Memory {
 
     /// Stores a memory. If the scope has no agent, all the user's agents share it.
     pub fn add(&self, text: &str, scope: &Scope, metadata: Metadata) -> Result<Record> {
-        self.add_from(text, None, scope, metadata)
+        self.add_with(text, scope, AddOptions { metadata, ..AddOptions::default() })
     }
 
-    /// Stores a memory with the original message it came from. The message is
-    /// dropped unless [`Memory::keep_sources`] is on.
-    pub fn add_from(
-        &self,
-        text: &str,
-        source: Option<&str>,
-        scope: &Scope,
-        metadata: Metadata,
-    ) -> Result<Record> {
-        let id = new_id();
-        self.add_with_id(&id, text, source, scope, metadata)
-    }
-
-    /// Like [`Memory::add_from`], with a UUID of your own as the id. Fails if
-    /// the store already has it, even for another user, so make it random or
-    /// derive it from the user. The record holds it without hyphens.
-    pub fn add_with_id(
-        &self,
-        id: &str,
-        text: &str,
-        source: Option<&str>,
-        scope: &Scope,
-        metadata: Metadata,
-    ) -> Result<Record> {
+    /// Stores a memory with more than its text and metadata.
+    pub fn add_with(&self, text: &str, scope: &Scope, options: AddOptions<'_>) -> Result<Record> {
         check_scope(scope)?;
-        let id = uuid::Uuid::parse_str(id)
-            .map_err(|_| Error::Invalid("id must be a UUID".into()))?
-            .simple()
-            .to_string();
-        let source = self.source(source)?;
+        let id = match options.id {
+            None => new_id(),
+            Some(id) => uuid::Uuid::parse_str(id)
+                .map_err(|_| Error::Invalid("id must be a UUID".into()))?
+                .simple()
+                .to_string(),
+        };
+        let source = self.source(options.source)?;
+        let expires_at = options.expires_at.map(check_expiry).transpose()?;
         check("text", text)?;
         let new = NewText { text: text.to_owned(), source, embedding: self.embed(text)? };
-        self.insert(id, new, scope, metadata)
+        self.insert(id, new, scope, options.metadata, expires_at)
     }
 
     fn insert(
@@ -126,6 +135,7 @@ impl Memory {
         new: NewText,
         scope: &Scope,
         metadata: Metadata,
+        expires_at: Option<DateTime<Utc>>,
     ) -> Result<Record> {
         let now = now();
         let record = Record {
@@ -141,6 +151,7 @@ impl Memory {
             version: 1,
             valid_from: now,
             valid_to: None,
+            expires_at,
         };
         self.store.insert(&record)?;
         Ok(record)
@@ -189,28 +200,27 @@ impl Memory {
         text: Option<&str>,
         metadata: Option<Metadata>,
     ) -> Result<Option<Record>> {
-        self.update_from(id, scope, text, None, metadata)
+        self.update_with(id, scope, UpdateOptions { text, metadata, ..UpdateOptions::default() })
     }
 
-    /// Like [`Memory::update`], with the original message the new text came from.
-    /// The message is dropped unless [`Memory::keep_sources`] is on.
-    pub fn update_from(
+    /// Like [`Memory::update`], for everything that can change.
+    pub fn update_with(
         &self,
         id: &str,
         scope: &Scope,
-        text: Option<&str>,
-        source: Option<&str>,
-        metadata: Option<Metadata>,
+        options: UpdateOptions<'_>,
     ) -> Result<Option<Record>> {
+        let UpdateOptions { text, source, metadata, expires_at } = options;
         check_scope(scope)?;
         check("id", id)?;
-        if text.is_none() && metadata.is_none() {
-            return Err(Error::Invalid("pass text, metadata or both".into()));
+        if text.is_none() && metadata.is_none() && expires_at.is_none() {
+            return Err(Error::Invalid("pass text, metadata or expires_at".into()));
         }
         if text.is_none() && source.is_some() {
             return Err(Error::Invalid("a source needs the text that came from it".into()));
         }
         let source = self.source(source)?;
+        let expires_at = expires_at.map(|end| end.map(check_expiry).transpose()).transpose()?;
         let text = match text {
             None => None,
             Some(text) => {
@@ -218,7 +228,7 @@ impl Memory {
                 Some(NewText { text: text.to_owned(), source, embedding: self.embed(text)? })
             }
         };
-        self.store.update(id, scope, &Changes { updated_at: now(), text, metadata })
+        self.store.update(id, scope, &Changes { updated_at: now(), text, metadata, expires_at })
     }
 
     /// Permanently deletes one memory and its history. Returns whether it existed in scope.
@@ -239,6 +249,13 @@ impl Memory {
     pub fn forget_user(&self, user_id: &str) -> Result<u64> {
         check("user_id", user_id)?;
         self.store.delete_all(user_id, None)
+    }
+
+    /// Permanently deletes every user's expired memories with their history, and
+    /// returns how many there were. They are already hidden, but stay in the
+    /// database until you call this, for example once a day.
+    pub fn forget_expired(&self) -> Result<u64> {
+        self.store.delete_expired(Utc::now())
     }
 
     /// Picks out what the user said about themselves and saves what is new.
@@ -268,7 +285,7 @@ impl Memory {
             return Ok(learned);
         }
         let answer = ask(model, &learn::facts_prompt(messages, instructions, Utc::now()))?;
-        let (facts, skipped) = learn::read_facts(&answer, messages)?;
+        let (facts, skipped) = learn::read_facts(&answer, messages, Utc::now())?;
         learned.skipped = skipped;
         if facts.is_empty() {
             return Ok(learned);
@@ -287,12 +304,11 @@ impl Memory {
             }
             candidates.push((fact, embedding));
         }
+        let mut same = Vec::new();
         candidates.retain(|(fact, _)| {
-            let is_new = known.iter().all(|memory| !learn::same_text(&memory.text, &fact.text));
-            if !is_new {
-                learned.skip(&fact.text, SkipReason::AlreadyKnown);
-            }
-            is_new
+            let known = known.iter().position(|memory| learn::same_text(&memory.text, &fact.text));
+            same.extend(known.map(|index| (index, fact.text.clone(), fact.expires_at)));
+            known.is_none()
         });
         let decisions = if known.is_empty() || candidates.is_empty() {
             candidates.iter().map(|_| Some(Decision::New)).collect()
@@ -309,15 +325,19 @@ impl Memory {
                     learned.skip(&fact.text, SkipReason::Unclear);
                     continue;
                 }
-                Some(Decision::Same) => {
-                    learned.skip(&fact.text, SkipReason::AlreadyKnown);
+                Some(Decision::Same(index)) => {
+                    same.push((index, fact.text, fact.expires_at));
                     continue;
                 }
                 Some(Decision::New) => None,
                 // What one agent learned must not reach the others through a shared
-                // memory. A second fact that replaces the same memory is new.
-                Some(Decision::Replaces(index)) => Some(&known[index])
-                    .filter(|old| old.agent_id == scope.agent_id && replaced.insert(index)),
+                // memory, and "In Paris this week" must not take "Lives in Oslo" along
+                // when it expires. A second fact that replaces the same memory is new.
+                Some(Decision::Replaces(index)) => Some(&known[index]).filter(|old| {
+                    old.agent_id == scope.agent_id
+                        && !lasts_longer(old.expires_at, fact.expires_at)
+                        && replaced.insert(index)
+                }),
             };
             let source = self.source(Some(&fact.source))?;
             let text = NewText { text: fact.text, source, embedding };
@@ -325,7 +345,8 @@ impl Memory {
                 None => None,
                 Some(old) => {
                     let text = Some(text.clone());
-                    let changes = Changes { updated_at: now(), text, metadata: None };
+                    let expires_at = Some(fact.expires_at);
+                    let changes = Changes { updated_at: now(), text, metadata: None, expires_at };
                     self.store.update(&old.id, scope, &changes)?
                 }
             };
@@ -333,8 +354,26 @@ impl Memory {
                 Some(record) => learned.updated.push(record),
                 // Also if someone forgot the old memory in the meantime.
                 None => {
-                    learned.added.push(self.insert(new_id(), text, scope, metadata.clone())?);
+                    let metadata = metadata.clone();
+                    learned.added.push(self.insert(
+                        new_id(),
+                        text,
+                        scope,
+                        metadata,
+                        fact.expires_at,
+                    )?);
                 }
+            }
+        }
+        for (index, text, expires_at) in same {
+            let memory = &known[index];
+            // "Is vegan" said again after "Is vegan this month" must not expire.
+            if memory.agent_id == scope.agent_id && lasts_longer(expires_at, memory.expires_at) {
+                let options =
+                    UpdateOptions { expires_at: Some(expires_at), ..UpdateOptions::default() };
+                learned.updated.extend(self.update_with(&memory.id, scope, options)?);
+            } else {
+                learned.skip(&text, SkipReason::AlreadyKnown);
             }
         }
         Ok(learned)
@@ -347,7 +386,8 @@ impl Memory {
     /// words. Their texts all stay in the history of the one that is kept.
     ///
     /// A memory stays if it has a history of its own, or metadata that the kept one
-    /// lacks. With an agent in the scope, only that agent's own memories are merged.
+    /// lacks, or if it would last longer. With an agent in the scope, only that
+    /// agent's own memories are merged.
     pub fn merge_duplicates(&self, scope: &Scope, use_model: bool) -> Result<Vec<Merged>> {
         check_scope(scope)?;
         let model = if use_model { Some(self.model("use_model")?) } else { None };
@@ -369,7 +409,9 @@ impl Memory {
         let mut left = Vec::new();
         for mut group in order.into_iter().filter_map(|key| same.remove(&key)) {
             // Keep the one with the most to lose, or else the oldest.
-            group.sort_by_key(|memory| (memory.version == 1, memory.metadata.is_empty()));
+            group.sort_by_key(|memory| {
+                (memory.version == 1, memory.metadata.is_empty(), memory.expires_at.map(Reverse))
+            });
             left.extend(self.merge(group, scope, &mut merged)?);
         }
         let Some(model) = model else { return Ok(merged) };
@@ -399,7 +441,8 @@ impl Memory {
         let (mut removed, mut left) = (Vec::new(), Vec::new());
         for memory in group {
             let nothing_to_lose = memory.version == 1
-                && (memory.metadata.is_empty() || memory.metadata == kept.metadata);
+                && (memory.metadata.is_empty() || memory.metadata == kept.metadata)
+                && !lasts_longer(memory.expires_at, kept.expires_at);
             // Someone may have changed or forgotten either one since they were read.
             let unchanged = |memory: &Record| -> Result<bool> {
                 Ok(self.store.get(&memory.id, scope)?.as_ref() == Some(memory))
@@ -414,7 +457,7 @@ impl Memory {
                     source: memory.source.clone(),
                     embedding: memory.embedding.clone(),
                 });
-                let changes = Changes { updated_at: now(), text, metadata: None };
+                let changes = Changes { updated_at: now(), text, metadata: None, expires_at: None };
                 let Some(updated) = self.store.update(&kept.id, scope, &changes)? else {
                     left.push(memory);
                     continue;
@@ -477,8 +520,24 @@ impl Memory {
     }
 }
 
+fn check_expiry(end: DateTime<Utc>) -> Result<DateTime<Utc>> {
+    if end <= Utc::now() {
+        return Err(Error::Invalid("expires_at must be in the future".into()));
+    }
+    // Databases keep microseconds.
+    Ok(DateTime::from_timestamp_micros(end.timestamp_micros()).unwrap_or(end))
+}
+
 fn ask(model: &Model, prompt: &str) -> Result<String> {
     model(prompt).map_err(Error::Model)
+}
+
+fn lasts_longer(a: Option<DateTime<Utc>>, b: Option<DateTime<Utc>>) -> bool {
+    match (a, b) {
+        (_, None) => false,
+        (None, Some(_)) => true,
+        (Some(a), Some(b)) => a > b,
+    }
 }
 
 fn new_id() -> String {

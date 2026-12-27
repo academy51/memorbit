@@ -1,7 +1,8 @@
 """The shared contract. Every test here runs against every backend."""
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+from time import sleep
 from uuid import uuid4
 
 import pytest
@@ -297,3 +298,49 @@ def test_your_own_id_is_used_and_never_overwrites(memory):
     assert memory.recent(user_id="u2") == []
     with pytest.raises(ValueError, match="UUID"):
         memory.add("Likes coffee", user_id="u1", id="42")
+
+
+def soon(**time):
+    return datetime.now(timezone.utc) + timedelta(**time)
+
+
+def test_an_expired_memory_is_hidden_until_it_is_deleted(memory):
+    kept = memory.add("pizza on Fridays", user_id="u1", expires_at=soon(days=1))
+    # Long enough for the slowest database to save it.
+    trip = memory.add("pizza in Naples", user_id="u1", expires_at=soon(seconds=1))
+    assert memory.get(trip.id, user_id="u1") == trip
+    assert len(memory.search("pizza", user_id="u1")) == 2
+    sleep(1.1)
+    assert memory.get(trip.id, user_id="u1") is None
+    assert memory.recent(user_id="u1") == [kept]
+    assert [r.record for r in memory.search("pizza Naples", user_id="u1", limit=1)] == [kept]
+    assert memory.update(trip.id, user_id="u1", expires_at=None) is None
+    assert memory.history(trip.id, user_id="u1") == [trip]
+    assert memory.forget_expired() == 1
+    assert memory.history(trip.id, user_id="u1") == []
+    assert memory.recent(user_id="u1") == [kept]
+
+
+def test_an_expiry_can_be_moved_and_cleared(memory):
+    end = soon(days=1).astimezone(timezone(timedelta(hours=5, minutes=30)))
+    added = memory.add("on holiday", user_id="u1", expires_at=end)
+    assert added.expires_at == end
+    kept = memory.update(added.id, user_id="u1", text="in Goa")
+    assert (kept.expires_at, kept.version) == (end, 2)
+    later = memory.update(added.id, user_id="u1", expires_at=end + timedelta(days=1))
+    assert (later.expires_at, later.version) == (end + timedelta(days=1), 2)
+    assert memory.update(added.id, user_id="u1", expires_at=None).expires_at is None
+    assert memory.get(added.id, user_id="u1").expires_at is None
+
+
+def test_an_expiry_must_be_in_the_future_and_have_a_time_zone(memory):
+    added = memory.add("x", user_id="u1")
+    for change in (
+        lambda end: memory.add("y", user_id="u1", expires_at=end),
+        lambda end: memory.update(added.id, user_id="u1", expires_at=end),
+    ):
+        with pytest.raises(ValueError, match="future"):
+            change(soon(seconds=-1))
+        with pytest.raises((TypeError, ValueError), match="tz"):
+            change(datetime(2100, 1, 1))
+    assert memory.recent(user_id="u1") == [added]

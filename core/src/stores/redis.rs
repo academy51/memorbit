@@ -16,7 +16,11 @@ use crate::{Changes, EmbeddingModel, Error, Metadata, Record, Result, Revision, 
 //   index    sorted set  id, by the time it was created
 //   history  hash        "id:version" -> a replaced version
 //
-// All users share a fifth, "ids", a set that keeps two of them from using one id.
+// All users share three more:
+//
+//   ids      set         every id, to keep two users from using the same one
+//   expires  sorted set  id, by the time it expires, if it does
+//   expiring hash        id -> user id, for the ones in "expires"
 //
 // Redis runs a script as one step, so nothing sees a half-finished change.
 // Every script that takes a memory's id checks its owner in the same step.
@@ -25,6 +29,21 @@ local function visible(owners, id, agent)
     local owner = redis.call('HGET', owners, id)
     return not owner or owner == agent
 end
+local function expired(id, now)
+    local time = redis.call('ZSCORE', KEYS[6], id)
+    return time and tonumber(time) <= tonumber(now)
+end
+";
+const EXPIRE: &str = "
+local function expire(id, time, user)
+    if time == '' then
+        redis.call('ZREM', KEYS[6], id)
+        redis.call('HDEL', KEYS[7], id)
+    else
+        redis.call('ZADD', KEYS[6], time, id)
+        redis.call('HSET', KEYS[7], id, user)
+    end
+end
 ";
 const REMOVE: &str = "
 local function remove(id)
@@ -32,6 +51,8 @@ local function remove(id)
     redis.call('HDEL', KEYS[2], id)
     redis.call('ZREM', KEYS[3], id)
     redis.call('SREM', KEYS[5], id)
+    redis.call('ZREM', KEYS[6], id)
+    redis.call('HDEL', KEYS[7], id)
     local version = 1
     while redis.call('HDEL', KEYS[4], id .. ':' .. version) == 1 do
         version = version + 1
@@ -40,22 +61,23 @@ end
 ";
 
 static INSERT: LazyLock<Script> = LazyLock::new(|| {
-    Script::new(
-        "
+    Script::new(&format!(
+        "{EXPIRE}
 if redis.call('SADD', KEYS[5], ARGV[1]) == 0 then
     return redis.error_reply('ERR a memory with this id already exists')
 end
 redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
-if ARGV[4] then redis.call('HSET', KEYS[2], ARGV[1], ARGV[4]) end
+expire(ARGV[1], ARGV[4], ARGV[5])
+if ARGV[6] then redis.call('HSET', KEYS[2], ARGV[1], ARGV[6]) end
 redis.call('ZADD', KEYS[3], ARGV[3], ARGV[1])
-",
-    )
+"
+    ))
 });
 static GET: LazyLock<Script> = LazyLock::new(|| {
     Script::new(&format!(
         "{VISIBLE}
-if visible(KEYS[2], ARGV[1], ARGV[2]) then return redis.call('HGET', KEYS[1], ARGV[1]) end
-return false"
+if expired(ARGV[1], ARGV[2]) or not visible(KEYS[2], ARGV[1], ARGV[3]) then return false end
+return redis.call('HGET', KEYS[1], ARGV[1])"
     ))
 });
 static RECENT_IDS: LazyLock<Script> = LazyLock::new(|| {
@@ -65,7 +87,7 @@ local found = {{}}
 local limit = tonumber(ARGV[1])
 for _, id in ipairs(redis.call('ZREVRANGE', KEYS[3], 0, -1)) do
     if #found == limit then break end
-    if visible(KEYS[2], id, ARGV[2]) then found[#found + 1] = id end
+    if visible(KEYS[2], id, ARGV[3]) and not expired(id, ARGV[2]) then found[#found + 1] = id end
 end
 return found"
     ))
@@ -89,13 +111,14 @@ return versions"
 });
 /// Saves a change only if the record is still the one it was worked out from.
 static REPLACE: LazyLock<Script> = LazyLock::new(|| {
-    Script::new(
-        "
+    Script::new(&format!(
+        "{EXPIRE}
 if redis.call('HGET', KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
 redis.call('HSET', KEYS[1], ARGV[1], ARGV[3])
-if ARGV[4] then redis.call('HSET', KEYS[4], ARGV[4], ARGV[5]) end
-return 1",
-    )
+expire(ARGV[1], ARGV[4], ARGV[5])
+if ARGV[6] then redis.call('HSET', KEYS[4], ARGV[6], ARGV[7]) end
+return 1"
+    ))
 });
 static DELETE: LazyLock<Script> = LazyLock::new(|| {
     Script::new(&format!(
@@ -124,10 +147,36 @@ static DELETE_USER: LazyLock<Script> = LazyLock::new(|| {
     Script::new(
         "
 local ids = redis.call('HKEYS', KEYS[1])
-for _, id in ipairs(ids) do redis.call('SREM', KEYS[5], id) end
+for _, id in ipairs(ids) do
+    redis.call('SREM', KEYS[5], id)
+    redis.call('ZREM', KEYS[6], id)
+    redis.call('HDEL', KEYS[7], id)
+end
 redis.call('UNLINK', KEYS[1], KEYS[2], KEYS[3], KEYS[4])
 return #ids",
     )
+});
+
+/// Lists some memories that have expired, each followed by its user.
+static EXPIRED: LazyLock<Script> = LazyLock::new(|| {
+    Script::new(
+        "
+local found = {}
+for _, id in ipairs(redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, ARGV[2])) do
+    found[#found + 1] = id
+    found[#found + 1] = redis.call('HGET', KEYS[2], id)
+end
+return found",
+    )
+});
+/// Checks the time again, because an update may have extended it.
+static DELETE_EXPIRED: LazyLock<Script> = LazyLock::new(|| {
+    Script::new(&format!(
+        "{VISIBLE}{REMOVE}
+if not expired(ARGV[1], ARGV[2]) then return 0 end
+remove(ARGV[1])
+return 1"
+    ))
 });
 
 /// How many records to ask for at once. Redis serves other clients in between.
@@ -189,10 +238,11 @@ impl RedisStore {
         self.pool.get().map_err(Error::storage)
     }
 
-    /// A user's four keys and the shared one.
-    fn keys(&self, user_id: &str) -> [String; 5] {
+    /// A user's four keys and the three shared ones.
+    fn keys(&self, user_id: &str) -> [String; 7] {
         let user = |name: &str| self.key(&format!("user:{user_id}:{name}"));
-        [user("records"), user("owners"), user("index"), user("history"), self.key("ids")]
+        let [ids, expires, expiring] = ["ids", "expires", "expiring"].map(|name| self.key(name));
+        [user("records"), user("owners"), user("index"), user("history"), ids, expires, expiring]
     }
 
     /// The braces keep a store on one node of a cluster, which scripts require.
@@ -215,7 +265,8 @@ impl RedisStore {
     }
 
     fn get_saved(&self, id: &str, scope: &Scope) -> Result<Option<Vec<u8>>> {
-        self.run(&GET, &scope.user_id, &with_agent(vec![id.as_bytes()], scope))
+        let now = now();
+        self.run(&GET, &scope.user_id, &with_agent(vec![id.as_bytes(), now.as_bytes()], scope))
     }
 }
 
@@ -223,7 +274,14 @@ impl Store for RedisStore {
     fn insert(&self, record: &Record) -> Result<()> {
         let saved = encode(record)?;
         let created_at = record.created_at.timestamp_micros().to_string();
-        let mut args = vec![record.id.as_bytes(), &saved, created_at.as_bytes()];
+        let expires_at = score(record.expires_at);
+        let mut args = vec![
+            record.id.as_bytes(),
+            &saved,
+            created_at.as_bytes(),
+            expires_at.as_bytes(),
+            record.user_id.as_bytes(),
+        ];
         args.extend(record.agent_id.as_deref().map(str::as_bytes));
         self.run(&INSERT, &record.user_id, &args)
     }
@@ -234,8 +292,9 @@ impl Store for RedisStore {
 
     fn recent(&self, scope: &Scope, limit: Option<usize>) -> Result<Vec<Record>> {
         let limit = limit.map_or("-1".to_owned(), |limit| limit.to_string());
-        let ids: Vec<Vec<u8>> =
-            self.run(&RECENT_IDS, &scope.user_id, &with_agent(vec![limit.as_bytes()], scope))?;
+        let now = now();
+        let args = with_agent(vec![limit.as_bytes(), now.as_bytes()], scope);
+        let ids: Vec<Vec<u8>> = self.run(&RECENT_IDS, &scope.user_id, &args)?;
         let [records, ..] = self.keys(&scope.user_id);
         let mut connection = self.connection()?;
         let mut found = Vec::with_capacity(ids.len());
@@ -263,7 +322,9 @@ impl Store for RedisStore {
             let Some(saved) = self.get_saved(id, scope)? else { return Ok(None) };
             let Revision { current, replaced } = decode(&saved)?.revise(changes);
             let new = encode(&current)?;
-            let mut args = vec![id.as_bytes(), &saved, &new];
+            let expires_at = score(current.expires_at);
+            let user_id = current.user_id.as_bytes();
+            let mut args = vec![id.as_bytes(), &saved, &new, expires_at.as_bytes(), user_id];
             let old = match &replaced {
                 None => None,
                 Some(old) => Some((format!("{id}:{}", old.version), encode(old)?)),
@@ -288,6 +349,26 @@ impl Store for RedisStore {
         }
     }
 
+    fn delete_expired(&self, now: DateTime<Utc>) -> Result<u64> {
+        let now = now.timestamp_micros().to_string();
+        let mut count = 0;
+        loop {
+            // In batches, so that Redis serves other clients in between.
+            let found: Vec<(Vec<u8>, String)> = EXPIRED
+                .key(self.key("expires"))
+                .key(self.key("expiring"))
+                .arg(&now)
+                .arg(BATCH)
+                .invoke(&mut *self.connection()?)?;
+            if found.is_empty() {
+                return Ok(count);
+            }
+            for (id, user_id) in found {
+                count += self.run::<u64>(&DELETE_EXPIRED, &user_id, &[&id, now.as_bytes()])?;
+            }
+        }
+    }
+
     fn register_embedding(&self, model: &EmbeddingModel) -> Result<EmbeddingModel> {
         let key = self.key("embedding");
         let ours = json!({ "name": model.name, "dimensions": model.dimensions }).to_string();
@@ -306,6 +387,15 @@ impl From<RedisError> for Error {
     fn from(error: RedisError) -> Self {
         Self::storage(error)
     }
+}
+
+fn now() -> String {
+    score(Some(Utc::now()))
+}
+
+/// A time for a sorted set, or nothing for a memory that lasts.
+fn score(time: Option<DateTime<Utc>>) -> String {
+    time.map(|time| time.timestamp_micros().to_string()).unwrap_or_default()
 }
 
 /// Without an agent the argument is left out, and equals no owner.
@@ -328,6 +418,7 @@ fn encode(record: &Record) -> Result<Vec<u8>> {
         "version": record.version,
         "valid_from": record.valid_from.timestamp_micros(),
         "valid_to": record.valid_to.map(|time| time.timestamp_micros()),
+        "expires_at": record.expires_at.map(|time| time.timestamp_micros()),
     }))
     .map_err(Error::storage)?;
     if let Some(embedding) = &record.embedding {
@@ -358,10 +449,8 @@ fn decode(saved: &[u8]) -> Result<Record> {
         embedding,
         version: number(&fields, "version")?,
         valid_from: time(&fields, "valid_from")?,
-        valid_to: match fields["valid_to"] {
-            Value::Null => None,
-            _ => Some(time(&fields, "valid_to")?),
-        },
+        valid_to: optional_time(&fields, "valid_to")?,
+        expires_at: optional_time(&fields, "expires_at")?,
     })
 }
 
@@ -379,6 +468,10 @@ fn number<T: TryFrom<i64>>(fields: &Value, name: &str) -> Result<T> {
 
 fn time(fields: &Value, name: &str) -> Result<DateTime<Utc>> {
     DateTime::from_timestamp_micros(number(fields, name)?).ok_or_else(|| unreadable(name))
+}
+
+fn optional_time(fields: &Value, name: &str) -> Result<Option<DateTime<Utc>>> {
+    if fields[name].is_null() { Ok(None) } else { time(fields, name).map(Some) }
 }
 
 fn unreadable(name: &str) -> Error {

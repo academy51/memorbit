@@ -4,13 +4,17 @@ use std::path::PathBuf;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use ::memorbit as core;
+use chrono::{DateTime, FixedOffset, Utc};
 use core::stores::{MongoOptions, MySqlOptions, PostgresOptions, RedisOptions, SqliteStore};
-use core::{BoxError, Changes, EmbeddingModel, Error, Message, Metadata, Scope, Store};
+use core::{
+    AddOptions, BoxError, Changes, EmbeddingModel, Error, Message, Metadata, Scope, Store,
+    UpdateOptions,
+};
 use pyo3::exceptions::{PyException, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyDict, PyType};
+use pyo3::types::{PyDict, PyEllipsis, PyType};
 
 mod custom;
 
@@ -71,6 +75,10 @@ impl Store for Handle {
 
     fn delete_all(&self, user_id: &str, agent_id: Option<&str>) -> core::Result<u64> {
         self.open()?.delete_all(user_id, agent_id)
+    }
+
+    fn delete_expired(&self, now: DateTime<Utc>) -> core::Result<u64> {
+        self.open()?.delete_expired(now)
     }
 
     fn register_embedding(&self, model: &EmbeddingModel) -> core::Result<EmbeddingModel> {
@@ -207,6 +215,21 @@ impl MongoDBStore {
     }
 }
 
+/// The expires_at of an update: `...` keeps it, None clears it.
+struct NewExpiry(Option<Option<DateTime<Utc>>>);
+
+impl<'py> FromPyObject<'_, 'py> for NewExpiry {
+    type Error = PyErr;
+
+    fn extract(value: Borrowed<'_, 'py, PyAny>) -> PyResult<Self> {
+        if value.is(PyEllipsis::get(value.py())) {
+            return Ok(Self(None));
+        }
+        let time: Option<DateTime<FixedOffset>> = value.extract()?;
+        Ok(Self(Some(time.map(|time| time.to_utc()))))
+    }
+}
+
 #[pyclass(frozen, module = "memorbit")]
 struct Memory {
     inner: core::Memory,
@@ -256,7 +279,7 @@ impl Memory {
         Ok(Self { inner, store, custom })
     }
 
-    #[pyo3(signature = (text, *, user_id, agent_id=None, metadata=None, source=None, id=None))]
+    #[pyo3(signature = (text, *, user_id, agent_id=None, metadata=None, source=None, id=None, expires_at=None))]
     fn add<'py>(
         &self,
         py: Python<'py>,
@@ -266,15 +289,13 @@ impl Memory {
         metadata: Option<Bound<'py, PyAny>>,
         source: Option<&str>,
         id: Option<&str>,
+        expires_at: Option<DateTime<FixedOffset>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let scope = Scope { user_id, agent_id };
         let metadata = metadata.map(to_metadata).transpose()?.unwrap_or_default();
-        let record = py
-            .detach(|| match id {
-                Some(id) => self.inner.add_with_id(id, text, source, &scope, metadata),
-                None => self.inner.add_from(text, source, &scope, metadata),
-            })
-            .map_err(to_py_err)?;
+        let expires_at = expires_at.map(|time| time.to_utc());
+        let options = AddOptions { id, source, metadata, expires_at };
+        let record = py.detach(|| self.inner.add_with(text, &scope, options)).map_err(to_py_err)?;
         to_record(py, record)
     }
 
@@ -381,7 +402,7 @@ impl Memory {
         to_records(py, versions)
     }
 
-    #[pyo3(signature = (id, *, user_id, agent_id=None, text=None, metadata=None, source=None))]
+    #[pyo3(signature = (id, *, user_id, agent_id=None, text=None, metadata=None, source=None, expires_at=NewExpiry(None)))]
     fn update<'py>(
         &self,
         py: Python<'py>,
@@ -391,12 +412,13 @@ impl Memory {
         text: Option<&str>,
         metadata: Option<Bound<'py, PyAny>>,
         source: Option<&str>,
+        expires_at: NewExpiry,
     ) -> PyResult<Option<Bound<'py, PyAny>>> {
         let scope = Scope { user_id, agent_id };
         let metadata = metadata.map(to_metadata).transpose()?;
-        let record = py
-            .detach(|| self.inner.update_from(id, &scope, text, source, metadata))
-            .map_err(to_py_err)?;
+        let options = UpdateOptions { text, source, metadata, expires_at: expires_at.0 };
+        let record =
+            py.detach(|| self.inner.update_with(id, &scope, options)).map_err(to_py_err)?;
         record.map(|record| to_record(py, record)).transpose()
     }
 
@@ -420,6 +442,10 @@ impl Memory {
     #[pyo3(signature = (*, user_id))]
     fn forget_user(&self, py: Python<'_>, user_id: &str) -> PyResult<u64> {
         py.detach(|| self.inner.forget_user(user_id)).map_err(to_py_err)
+    }
+
+    fn forget_expired(&self, py: Python<'_>) -> PyResult<u64> {
+        py.detach(|| self.inner.forget_expired()).map_err(to_py_err)
     }
 
     fn close(&self, py: Python<'_>) -> PyResult<()> {
@@ -539,6 +565,7 @@ fn to_record(py: Python<'_>, record: core::Record) -> PyResult<Bound<'_, PyAny>>
     fields.set_item("version", record.version)?;
     fields.set_item("valid_from", record.valid_from)?;
     fields.set_item("valid_to", record.valid_to)?;
+    fields.set_item("expires_at", record.expires_at)?;
     model(py, &RECORD, "Record")?.call((), Some(&fields))
 }
 

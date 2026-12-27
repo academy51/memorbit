@@ -5,7 +5,9 @@ import functools
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextvars import ContextVar, copy_context
+from datetime import datetime
 from inspect import isawaitable
+from types import EllipsisType
 from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar, cast
 
 from ._core import Memory, Store
@@ -69,6 +71,7 @@ class AsyncMemory:
         metadata: Mapping[str, Any] | None = None,
         source: str | None = None,
         id: str | None = None,
+        expires_at: datetime | None = None,
     ) -> Record:
         """See Memory.add."""
         return await self._run(
@@ -79,6 +82,7 @@ class AsyncMemory:
             metadata=metadata,
             source=source,
             id=id,
+            expires_at=expires_at,
         )
 
     async def learn(
@@ -144,6 +148,7 @@ class AsyncMemory:
         text: str | None = None,
         metadata: Mapping[str, Any] | None = None,
         source: str | None = None,
+        expires_at: datetime | EllipsisType | None = ...,
     ) -> Record | None:
         """See Memory.update."""
         return await self._run(
@@ -154,6 +159,7 @@ class AsyncMemory:
             text=text,
             metadata=metadata,
             source=source,
+            expires_at=expires_at,
         )
 
     async def forget(self, id: str, *, user_id: str, agent_id: str | None = None) -> bool:
@@ -167,6 +173,10 @@ class AsyncMemory:
     async def forget_user(self, *, user_id: str) -> int:
         """See Memory.forget_user."""
         return await self._run(self._memory.forget_user, user_id=user_id)
+
+    async def forget_expired(self) -> int:
+        """See Memory.forget_expired."""
+        return await self._run(self._memory.forget_expired)
 
     async def close(self) -> None:
         """See Memory.close."""

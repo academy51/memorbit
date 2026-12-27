@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from datetime import date, datetime, time, timedelta, timezone
 
 import pytest
 
@@ -11,7 +12,10 @@ SAM = {"user_id": "sam"}
 
 
 class ScriptedModel:
-    """Gives the prepared answers in order and keeps the prompts."""
+    """Gives the prepared answers in order and keeps the prompts.
+
+    An answer can be a function of the prompt.
+    """
 
     def __init__(self, *answers):
         self.answers = list(answers)
@@ -20,11 +24,18 @@ class ScriptedModel:
     def __call__(self, prompt):
         self.prompts.append(prompt)
         answer = self.answers.pop(0)
+        if callable(answer):
+            answer = answer(prompt)
         return answer if isinstance(answer, str) else json.dumps(answer)
 
 
 def facts(*pairs):
     return {"facts": [{"text": text, "quote": quote} for text, quote in pairs]}
+
+
+def until(day, text, quote):
+    last_day = day.isoformat() if isinstance(day, date) else day
+    return {"text": text, "quote": quote, "last_day": last_day}
 
 
 def decide(prompt, fact, decision, memory_text=None):
@@ -121,6 +132,60 @@ def test_only_the_users_own_words_count():
     assert texts(learned.added) == ["Is vegan"]
     assert {fact.reason for fact in learned.skipped} == {"not_said_by_user"}
     assert len(learned.skipped) == 4
+
+
+def test_facts_that_end_expire_after_their_last_day(store):
+    friday = datetime.now(timezone.utc).date() + timedelta(days=3)
+    noon_after = datetime.combine(friday + timedelta(days=1), time(12), timezone.utc)
+    march = datetime(2099, 3, 1, 12, tzinfo=timezone.utc)  # That February has 28 days.
+    answer = {
+        "facts": [
+            until(friday, "Is in Paris", "in Paris until Friday"),
+            until(None, "Likes trains", "I like trains"),
+            until(date(2020, 1, 1), "Has been to Rome", "was in Rome"),
+            until("Friday", "Is tired", "tired"),
+            until("2099-02-30", "Has a guest", "a guest"),
+        ]
+    }
+    memory = Memory(store, model=ScriptedModel(answer))
+    learned = memory.learn(
+        "I'm in Paris until Friday. I like trains! I was in Rome, tired, with a guest.", **SAM
+    )
+    assert [r.expires_at for r in learned.added] == [noon_after, None, None, march]
+    assert learned.skipped == [Skipped("Is tired", "unclear")]
+    assert memory.recent(**SAM) == learned.added[::-1]
+
+
+def test_a_passing_fact_never_replaces_a_lasting_one(store):
+    friday = datetime.now(timezone.utc).date() + timedelta(days=3)
+    model = ScriptedModel(
+        {"facts": [until(friday, "Stays in Paris", "in Paris")]},
+        lambda prompt: {"decisions": [decide(prompt, 1, "replaces", "Lives in Oslo")]},
+        {"facts": [until(None, "Lives in Paris", "live in Paris")]},
+        lambda prompt: {"decisions": [decide(prompt, 1, "replaces", "Stays in Paris")]},
+    )
+    memory = Memory(store, model=model)
+    home = memory.add("Lives in Oslo", **SAM)
+    (trip,) = memory.learn("I'm in Paris this week", **SAM).added
+    assert memory.recent(**SAM) == [trip, home]
+    (moved,) = memory.learn("I now live in Paris", **SAM).updated
+    assert (moved.id, moved.expires_at) == (trip.id, None)
+
+
+def test_a_fact_that_turns_out_to_last_no_longer_expires(store):
+    friday = datetime.now(timezone.utc).date() + timedelta(days=3)
+    model = ScriptedModel(
+        {"facts": [until(friday, "Is vegan", "vegan")]},
+        {"facts": [until(None, "Is vegan", "vegan")]},
+        {"facts": [until(friday, "Is vegan", "vegan")]},
+    )
+    memory = Memory(store, model=model)
+    (first,) = memory.learn("I'm vegan this week", **SAM).added
+    (lasting,) = memory.learn("I'm vegan", **SAM).updated
+    assert (lasting.id, lasting.version, lasting.expires_at) == (first.id, 1, None)
+    (skipped,) = memory.learn("Still vegan", **SAM).skipped
+    assert skipped.reason == "already_known"
+    assert memory.recent(**SAM) == [lasting]
 
 
 def test_secrets_are_not_saved_even_if_the_model_wants_to():
@@ -277,6 +342,18 @@ def test_merging_loses_no_history_and_no_metadata(store):
     assert (merged.kept.id, merged.removed) == (changed.id, [plain])
     assert {r.id for r in memory.recent(**SAM)} == {changed.id, tagged.id, differently.id}
     assert len(memory.history(changed.id, **SAM)) == 2
+
+
+def test_merging_keeps_what_lasts_longest(store):
+    memory = Memory(store)
+    now = datetime.now(timezone.utc)
+    for days in (1, 3, 2):
+        memory.add("Is vegan", **SAM, expires_at=now + timedelta(days=days))
+    (merged,) = memory.merge_duplicates(**SAM)
+    assert merged.kept.expires_at == now + timedelta(days=3)
+    lasting = memory.add("is vegan", **SAM)
+    memory.merge_duplicates(**SAM)
+    assert memory.recent(**SAM) == [lasting]
 
 
 def test_the_model_merges_other_words_and_every_text_stays_in_the_history(store):

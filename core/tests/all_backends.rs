@@ -3,13 +3,14 @@
 
 use std::sync::Arc;
 
+use chrono::{TimeDelta, Utc};
 use memorbit::stores::{
     InMemoryStore, MongoOptions, MongoStore, MySqlOptions, MySqlStore, PostgresOptions,
     PostgresStore, RedisOptions, RedisStore, SqliteStore,
 };
 use memorbit::{
-    Changes, Error, Memory, Message, Metadata, NewText, Record, Scope, SearchResult, SkipReason,
-    Store, rank_records,
+    AddOptions, Changes, Error, Memory, Message, Metadata, NewText, Record, Scope, SearchResult,
+    SkipReason, Store, UpdateOptions, rank_records,
 };
 use mysql::prelude::Queryable;
 
@@ -184,6 +185,8 @@ backends!(in_memory, sqlite, postgres_server, mysql_server, mariadb_server, redi
     search_equals_ranking_every_record,
     search_by_meaning_finds_a_small_user_in_a_crowd,
     forgetting_in_bulk,
+    expired_memories_are_hidden_until_they_are_deleted,
+    expiry_can_change,
     learning_checks_before_saving,
 });
 
@@ -294,7 +297,7 @@ fn one_embedding_model_per_store(store: Arc<dyn Store>) {
 fn your_own_id_never_overwrites(store: Arc<dyn Store>) {
     let memory = Memory::new(store);
     let add = |id: &str, user: &str| {
-        memory.add_with_id(id, "x", None, &Scope::user(user), Metadata::new())
+        memory.add_with("x", &Scope::user(user), AddOptions { id: Some(id), ..Default::default() })
     };
     let added = add("6f0c0f5e-3f0b-4a53-9d0c-5b1c5f0f7a55", "u1").unwrap();
     assert_eq!(added.id, "6f0c0f5e3f0b4a539d0c5b1c5f0f7a55");
@@ -308,7 +311,8 @@ fn sources_are_kept_only_on_request(store: Arc<dyn Store>) {
     let scope = Scope::user("u1");
     for (keep, expected) in [(false, None), (true, Some("the message".to_owned()))] {
         let memory = Memory::new(store.clone()).keep_sources(keep);
-        let added = memory.add_from("x", Some("the message"), &scope, Metadata::new()).unwrap();
+        let options = AddOptions { source: Some("the message"), ..Default::default() };
+        let added = memory.add_with("x", &scope, options).unwrap();
         assert_eq!(added.source, expected);
         memory.update(&added.id, &scope, Some("y"), None).unwrap();
         let sources: Vec<_> =
@@ -357,11 +361,18 @@ fn search_equals_ranking_every_record(store: Arc<dyn Store>) {
             let scope = &scopes[i % 3];
             let mut record = Memory::in_memory().add("x", scope, Metadata::new()).unwrap();
             (record.text, record.embedding) = text();
+            // Some have expired, and some of those only since an update.
+            let expires_at = (i % 11 < 3).then_some(record.created_at);
+            if i % 5 > 0 {
+                record.expires_at = expires_at;
+            }
             store.insert(&record).unwrap();
             if i % 5 == 0 {
                 let (text, embedding) = text();
-                let text = Some(NewText { text, source: None, embedding });
-                let changes = Changes { updated_at: record.updated_at, text, metadata: None };
+                let text = (i % 2 == 0).then_some(NewText { text, source: None, embedding });
+                let expires_at = Some(expires_at);
+                let changes =
+                    Changes { updated_at: record.updated_at, text, metadata: None, expires_at };
                 store.update(&record.id, scope, &changes).unwrap().unwrap();
             }
             if i % 7 == 0 {
@@ -390,25 +401,28 @@ fn search_equals_ranking_every_record(store: Arc<dyn Store>) {
 }
 
 /// More records than a search compares in full, so it has to pick well. Those of
-/// another user are all closer to the query, and must not crowd out these.
+/// another user, and those that have expired, are all closer to the query, and must
+/// not crowd out these.
 fn search_by_meaning_finds_a_small_user_in_a_crowd(store: Arc<dyn Store>) {
     let near = |distance: usize, seed: usize| -> Vec<f32> {
         // The query is all ones. Each step away from it turns some values around.
         (0..512).map(|i| if (i * 31 + seed) % 512 < distance { -1.0 } else { 1.0 }).collect()
     };
-    let add = |user: &str, name: String, embedding: Vec<f32>| {
+    let add = |user: &str, name: String, embedding: Vec<f32>, expired: bool| {
         let mut record =
             Memory::in_memory().add(&name, &Scope::user(user), Metadata::new()).unwrap();
         record.embedding = Some(embedding);
+        record.expires_at = expired.then_some(record.created_at);
         store.insert(&record).unwrap();
     };
     for i in 0..600 {
-        add("crowd", format!("crowd{i}"), near(10 + i % 7, i));
+        add("crowd", format!("crowd{i}"), near(10 + i % 7, i), false);
+        add("small", format!("expired{i}"), near(10 + i % 7, i), true);
         if i % 100 == 0 {
-            add("small", format!("small{}", i / 100), near(60 + i / 10, i));
+            add("small", format!("small{}", i / 100), near(60 + i / 10, i), false);
         }
     }
-    add("crowd", "best".into(), near(2, 0));
+    add("crowd", "best".into(), near(2, 0), false);
     let search = |user: &str, limit| -> Vec<String> {
         let query = near(0, 0);
         let found = store.search(&Scope::user(user), "x", Some(&query), limit).unwrap();
@@ -429,6 +443,72 @@ fn forgetting_in_bulk(store: Arc<dyn Store>) {
     assert_eq!(memory.recent(&Scope::agent("u1", "a2"), None).unwrap().len(), 2);
     assert_eq!(memory.forget_user("u1").unwrap(), 2);
     assert_eq!(memory.recent(&Scope::user("u2"), None).unwrap().len(), 1);
+}
+
+fn expired_memories_are_hidden_until_they_are_deleted(store: Arc<dyn Store>) {
+    let memory = Memory::new(store.clone());
+    let owner = Scope::agent("u1", "a1");
+    let add = |text: &str, scope: &Scope| {
+        let added = memory.add(text, scope, Metadata::new()).unwrap();
+        let changes = |text: Option<&str>, expires_at| Changes {
+            updated_at: added.updated_at,
+            text: text.map(|text| NewText { text: text.into(), source: None, embedding: None }),
+            metadata: None,
+            expires_at,
+        };
+        store.update(&added.id, scope, &changes(Some("tea, later"), None)).unwrap().unwrap();
+        let over = changes(None, Some(Some(added.created_at)));
+        store.update(&added.id, scope, &over).unwrap().unwrap()
+    };
+    let expired = add("tea", &owner);
+    let shared = add("tea", &Scope::user("u1"));
+    let of_others = add("tea", &Scope::user("u2"));
+    let kept = memory.add("tea, always", &owner, Metadata::new()).unwrap();
+
+    assert_eq!(memory.get(&expired.id, &owner).unwrap(), None);
+    assert_eq!(memory.recent(&owner, None).unwrap(), std::slice::from_ref(&kept));
+    assert_eq!(memory.recent(&owner, Some(1)).unwrap(), std::slice::from_ref(&kept));
+    let found = memory.search("tea later", &owner, 1).unwrap();
+    assert_eq!(found[0].record, kept);
+    assert_eq!(memory.update(&expired.id, &owner, Some("x"), None).unwrap(), None);
+    let history = memory.history(&expired.id, &owner).unwrap();
+    assert_eq!((history.len(), &history[0], history[1].expires_at), (2, &expired, None));
+
+    // Forgetting still reaches them.
+    assert!(memory.forget(&shared.id, &owner).unwrap());
+    assert_eq!(memory.forget_expired().unwrap(), 2);
+    assert_eq!(memory.forget_expired().unwrap(), 0);
+    assert!(memory.history(&expired.id, &owner).unwrap().is_empty());
+    assert!(memory.history(&of_others.id, &Scope::user("u2")).unwrap().is_empty());
+    assert_eq!(memory.recent(&owner, None).unwrap(), [kept]);
+    add("tea", &owner);
+    assert_eq!(memory.forget_user("u1").unwrap(), 2);
+}
+
+fn expiry_can_change(store: Arc<dyn Store>) {
+    let memory = Memory::new(store.clone());
+    let scope = Scope::user("u1");
+    let soon = Utc::now() + TimeDelta::hours(1);
+    let options = AddOptions { expires_at: Some(soon), ..Default::default() };
+    let added = memory.add_with("on holiday", &scope, options).unwrap();
+    assert_eq!(added.expires_at.unwrap().timestamp_micros(), soon.timestamp_micros());
+    assert_eq!(memory.get(&added.id, &scope).unwrap(), Some(added.clone()));
+    assert_eq!(memory.search("holiday", &scope, 5).unwrap()[0].record, added);
+
+    let updated = memory.update(&added.id, &scope, Some("in Goa"), None).unwrap().unwrap();
+    assert_eq!(updated.expires_at, added.expires_at);
+    let change = |expires_at| {
+        let options = UpdateOptions { expires_at: Some(expires_at), ..Default::default() };
+        memory.update_with(&added.id, &scope, options)
+    };
+    let later = change(Some(soon + TimeDelta::days(30))).unwrap().unwrap();
+    assert!(later.expires_at > added.expires_at);
+    assert_eq!(later.version, 2);
+    assert_eq!(memory.get(&added.id, &scope).unwrap(), Some(later));
+    assert!(matches!(change(Some(Utc::now())), Err(Error::Invalid(_))));
+    assert_eq!(change(None).unwrap().unwrap().expires_at, None);
+    assert_eq!(memory.get(&added.id, &scope).unwrap().unwrap().expires_at, None);
+    assert_eq!(memory.forget_expired().unwrap(), 0);
 }
 
 fn learning_checks_before_saving(store: Arc<dyn Store>) {

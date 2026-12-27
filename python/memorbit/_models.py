@@ -16,6 +16,9 @@ class Record:
     valid_from and valid_to say when this text was current. valid_to is None for
     the current version. source is the original message, if it was kept.
 
+    From expires_at on, the memory is no longer found. None means never, and is
+    also what replaced versions have.
+
     This is a copy: changing its metadata does not change what is stored.
     """
 
@@ -31,6 +34,7 @@ class Record:
     version: int
     valid_from: datetime
     valid_to: datetime | None
+    expires_at: datetime | None
 
     def revise(self, changes: Changes) -> Revision:
         """Work out what an update should store. For use in a CustomStore."""

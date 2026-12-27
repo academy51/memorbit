@@ -41,6 +41,8 @@ your project's connection string is enough, and nobody else can read the tables.
 | Add or change | only through your server | no |
 
 - Visitors who are not signed in can do nothing.
+- Memories that have expired are hidden from users, so users can't delete them either.
+  Call `memory.forget_expired()` on your server regularly, for example once a day.
 - Deleting a user from Supabase Auth deletes their memories.
 - Agents are a filter, not a barrier. Users can read the memories of all their own
   agents, including any original messages you chose to keep.

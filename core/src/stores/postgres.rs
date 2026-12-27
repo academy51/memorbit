@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use native_tls::{Certificate, TlsConnector};
 use postgres::config::SslMode;
 use postgres::types::{ToSql, Type};
@@ -16,18 +17,22 @@ use crate::{
 
 /// See upgrades.rs. Each entry ends by saving its version in memorbit_upgrades.
 /// Supabase projects run the same SQL from supabase/migrations.
-const UPGRADES: [&str; 2] = [
+const UPGRADES: [&str; 3] = [
     concat!(include_str!("postgres.sql"), include_str!("postgres_upgrades.sql")),
     include_str!("postgres_search_index.sql"),
+    include_str!("postgres_expiry.sql"),
 ];
 const SELECT_CURRENT: &str = "
 SELECT id, user_id, agent_id, text, source, metadata::text AS metadata, embedding,
-       created_at, updated_at, version, valid_from, NULL::timestamptz AS valid_to
+       created_at, updated_at, version, valid_from, NULL::timestamptz AS valid_to,
+       expires_at
 FROM memorbit_records
 WHERE user_id = $1 AND (agent_id IS NULL OR agent_id = $2)";
+/// Leaves out what has expired.
+const LIVE: &str = "AND (expires_at IS NULL OR expires_at > now())";
 const SELECT_REPLACED: &str = "
 SELECT r.id, r.user_id, r.agent_id, h.text, h.source, h.metadata::text, h.embedding,
-       r.created_at, h.updated_at, h.version, h.valid_from, h.valid_to
+       r.created_at, h.updated_at, h.version, h.valid_from, h.valid_to, NULL
 FROM memorbit_history h JOIN memorbit_records r ON r.id = h.id
 WHERE r.user_id = $1 AND (r.agent_id IS NULL OR r.agent_id = $2)";
 
@@ -196,7 +201,8 @@ fn sketch(embedding: &[f32]) -> Option<String> {
 /// Parameters: user, agent, words to look for, how many records to compare in
 /// full, sketch, embedding, how many records to return.
 fn search_sql(by_meaning: bool, pgvector: Option<&str>) -> String {
-    const IN_SCOPE: &str = "r.user_id = $1 AND (r.agent_id IS NULL OR r.agent_id = $2)";
+    const IN_SCOPE: &str = "r.user_id = $1 AND (r.agent_id IS NULL OR r.agent_id = $2)
+        AND (r.expires_at IS NULL OR r.expires_at > now())";
     let (k1, b, vector_weight) = (ranking::K1, ranking::B, ranking::VECTOR_WEIGHT);
     let shortlist = if by_meaning {
         // The similarity is worked out as in index::QuerySketch.
@@ -282,9 +288,9 @@ impl Store for PostgresStore {
         self.run(
             "INSERT INTO memorbit_records
                 (id, user_id, agent_id, text, metadata, embedding, created_at, updated_at,
-                 version, valid_from, source, indexed, words, word_count, sketch)
+                 version, valid_from, source, indexed, words, word_count, sketch, expires_at)
              VALUES ($1, $2, $3, $4, $5::json, $6, $7, $8, $9, $10, $11, $9, $12,
-                 cardinality($12), $13::varbit)",
+                 cardinality($12), $13::varbit, $14)",
             &[
                 (&record.id, Type::TEXT),
                 (&record.user_id, Type::TEXT),
@@ -299,6 +305,7 @@ impl Store for PostgresStore {
                 (&record.source, Type::TEXT),
                 (&word_keys(&record.user_id, &record.text), Type::INT8_ARRAY),
                 (&record.embedding.as_deref().and_then(sketch), Type::TEXT),
+                (&record.expires_at, Type::TIMESTAMPTZ),
             ],
         )?;
         Ok(())
@@ -306,7 +313,7 @@ impl Store for PostgresStore {
 
     fn get(&self, id: &str, scope: &Scope) -> Result<Option<Record>> {
         let rows = self.run(
-            &format!("{SELECT_CURRENT} AND id = $3"),
+            &format!("{SELECT_CURRENT} {LIVE} AND id = $3"),
             &[(&scope.user_id, Type::TEXT), (&scope.agent_id, Type::TEXT), (&id, Type::TEXT)],
         )?;
         rows.first().map(to_record).transpose()
@@ -316,7 +323,7 @@ impl Store for PostgresStore {
         // Postgres reads a null limit as no limit.
         let limit = limit.map(|limit| i64::try_from(limit).unwrap_or(i64::MAX));
         let rows = self.run(
-            &format!("{SELECT_CURRENT} ORDER BY created_at DESC, id DESC LIMIT $3"),
+            &format!("{SELECT_CURRENT} {LIVE} ORDER BY created_at DESC, id DESC LIMIT $3"),
             &[(&scope.user_id, Type::TEXT), (&scope.agent_id, Type::TEXT), (&limit, Type::INT8)],
         )?;
         rows.iter().map(to_record).collect()
@@ -338,7 +345,7 @@ impl Store for PostgresStore {
         let mut transaction = client.transaction()?;
         // Locking the row makes other updates of this record wait for this one.
         let rows = transaction.query_typed(
-            &format!("{SELECT_CURRENT} AND id = $3 FOR UPDATE"),
+            &format!("{SELECT_CURRENT} {LIVE} AND id = $3 FOR UPDATE"),
             &[(&scope.user_id, Type::TEXT), (&scope.agent_id, Type::TEXT), (&id, Type::TEXT)],
         )?;
         let Some(row) = rows.first() else { return Ok(None) };
@@ -366,7 +373,7 @@ impl Store for PostgresStore {
             "UPDATE memorbit_records SET
                 text = $2, metadata = $3::json, embedding = $4, updated_at = $5, version = $6,
                 valid_from = $7, source = $8, indexed = $6, words = $9,
-                word_count = cardinality($9), sketch = $10::varbit
+                word_count = cardinality($9), sketch = $10::varbit, expires_at = $11
              WHERE id = $1",
             &[
                 (&current.id, Type::TEXT),
@@ -379,6 +386,7 @@ impl Store for PostgresStore {
                 (&current.source, Type::TEXT),
                 (&word_keys(&current.user_id, &current.text), Type::INT8_ARRAY),
                 (&current.embedding.as_deref().and_then(sketch), Type::TEXT),
+                (&current.expires_at, Type::TIMESTAMPTZ),
             ],
         )?;
         transaction.commit()?;
@@ -402,6 +410,16 @@ impl Store for PostgresStore {
                 WHERE user_id = $1 AND ($2 IS NULL OR agent_id = $2) RETURNING 1
              ) SELECT count(*) FROM deleted",
             &[(&user_id, Type::TEXT), (&agent_id, Type::TEXT)],
+        )?;
+        Ok(rows[0].get::<_, i64>(0) as u64)
+    }
+
+    fn delete_expired(&self, now: DateTime<Utc>) -> Result<u64> {
+        let rows = self.run(
+            "WITH deleted AS (
+                DELETE FROM memorbit_records WHERE expires_at <= $1 RETURNING 1
+             ) SELECT count(*) FROM deleted",
+            &[(&now, Type::TIMESTAMPTZ)],
         )?;
         Ok(rows[0].get::<_, i64>(0) as u64)
     }
@@ -496,5 +514,6 @@ fn to_record(row: &Row) -> Result<Record> {
         version: row.try_get("version")?,
         valid_from: row.try_get("valid_from")?,
         valid_to: row.try_get("valid_to")?,
+        expires_at: row.try_get("expires_at")?,
     })
 }

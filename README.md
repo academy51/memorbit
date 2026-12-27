@@ -140,6 +140,8 @@ and memorbit checks before it saves:
 - **Outdated facts are updated**, with the old text kept as history. `learn` never
   deletes anything.
 - **Passwords, keys and card numbers are skipped** when they are easy to recognise.
+- **Facts that end get an end.** "I'm in Paris until Friday" [expires](#let-memories-expire)
+  after Friday. It doesn't replace "Lives in Oslo", which lasts longer.
 - **Agents keep to themselves.** With an `agent_id`, `learn` reads the memories shared by
   all the user's agents but doesn't change them.
 
@@ -152,7 +154,7 @@ is waiting for. Pass each message once. To steer it, add
 The quote shows that the user said those words, not that the model understood them. Text
 pasted without quotation marks looks like the user's own, so leave out documents and web
 pages. Try your own model on your own conversations first: a small local one (Qwen3 4B)
-got most of our 19 examples right, but missed some facts.
+got most of our 24 examples right, but missed some facts and put one end a day early.
 
 ### Merge duplicates
 
@@ -168,6 +170,31 @@ It ignores case, spacing and a final full stop, and needs no model. With
 keeps every wording in the history. A memory with a history or metadata of its own is
 left alone if merging would lose it.
 <!-- --8<-- [end:learning] -->
+
+## Let memories expire
+
+<!-- --8<-- [start:expiry] -->
+Some things are only true for a while. Give those memories an end:
+
+```python
+from datetime import datetime, timedelta, timezone
+
+next_week = datetime.now(timezone.utc) + timedelta(days=7)
+trip = memory.add("In Paris for work", user_id="sam", expires_at=next_week)
+memory.update(trip.id, user_id="sam", expires_at=None)  # it lasts after all
+```
+
+From that moment on, searches and lists leave the memory out. It is still in your
+database, though. This deletes expired memories of all users for good, with their history:
+
+```python
+memory.forget_expired()  # returns how many
+```
+
+Nothing calls it for you, so run it regularly, for example once a day. Until then
+`history` and `forget` still work with the memory's id, and `forget_user` deletes it with
+the rest. A memory without `expires_at` never expires.
+<!-- --8<-- [end:expiry] -->
 
 ## Use it from async code
 
@@ -514,7 +541,7 @@ user's memories, once. For 10,000 memories this took 0.4 to 2.4 seconds.
 
 ### Your own database
 
-**In Python**, subclass `CustomStore`, implement its eight methods and pass it to
+**In Python**, subclass `CustomStore`, implement its nine methods and pass it to
 `Memory`. [examples/custom_store.py](https://github.com/academy51/memorbit/blob/main/examples/custom_store.py) is a complete one
 to start from. Search works without extra code; override `search` to use an index
 in your database. To check yours, add it to [tests/conftest.py](https://github.com/academy51/memorbit/blob/main/tests/conftest.py)
@@ -564,7 +591,7 @@ let found = memory.search("Any peanuts in this?", &sam, 5)?;
 - The balance between word and meaning scores is a starting guess, not tuned.
 - `learn` depends on your model, and was tried with only one, on a few short
   conversations. Its check for secrets knows English words and common key formats.
-- Old memories do not expire.
+- Nothing deletes expired memories until you call `forget_expired`.
 - You can read one memory's history, but not search as of a past date.
 - `AsyncMemory` runs the blocking calls on threads. Rust has only blocking calls.
 <!-- --8<-- [end:limits] -->

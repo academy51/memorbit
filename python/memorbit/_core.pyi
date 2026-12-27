@@ -1,5 +1,7 @@
 from collections.abc import Callable, Iterable, Mapping
+from datetime import datetime
 from os import PathLike
+from types import EllipsisType
 from typing import Any
 
 from typing_extensions import Self
@@ -142,6 +144,7 @@ class Memory:
         metadata: Mapping[str, Any] | None = None,
         source: str | None = None,
         id: str | None = None,
+        expires_at: datetime | None = None,
     ) -> Record:
         """Store a memory. Without agent_id, all of the user's agents share it.
 
@@ -150,6 +153,9 @@ class Memory:
         Leave out id to get a random one. Your own id must be a UUID that is new to
         the whole store, not only to this user, or this raises an error. The record
         holds it without hyphens.
+
+        From expires_at on, the memory is no longer found, but it stays in storage
+        until you call forget_expired. Give a time with a time zone.
         """
 
     def learn(
@@ -174,6 +180,7 @@ class Memory:
 
         With an agent_id, new facts belong to that agent, and memories shared by all
         the user's agents are read but not changed. metadata is for new memories.
+        A fact that is only true for a time, such as a trip, gets an expires_at.
         instructions are added to the prompt, such as "Only save food preferences".
 
         If this raises before storage is reached, nothing was saved. It is safe to
@@ -190,7 +197,8 @@ class Memory:
         words. Their texts stay in the history of the memory that is kept.
 
         A memory stays if it has a history of its own, or metadata that the kept one
-        lacks. With an agent_id, only that agent's own memories are merged.
+        lacks, or if it would last longer. With an agent_id, only that agent's own
+        memories are merged.
         """
 
     def search(
@@ -216,11 +224,12 @@ class Memory:
         text: str | None = None,
         metadata: Mapping[str, Any] | None = None,
         source: str | None = None,
+        expires_at: datetime | EllipsisType | None = ...,
     ) -> Record | None:
-        """Replace the text, the metadata, or both. Return None if not in scope.
+        """Change what you pass and keep the rest. Return None if not in scope.
 
         The id stays the same. New text keeps the old version in the history;
-        replaced metadata is not kept.
+        replaced metadata is not kept. Pass expires_at=None to make a memory last.
         """
 
     def forget(self, id: str, *, user_id: str, agent_id: str | None = None) -> bool:
@@ -231,6 +240,13 @@ class Memory:
 
     def forget_user(self, *, user_id: str) -> int:
         """Permanently delete everything about a user, across all agents."""
+
+    def forget_expired(self) -> int:
+        """Permanently delete all memories that have expired, of every user.
+
+        Until then they are not found, but history, forget and forget_user still
+        reach them. Call this regularly, for example once a day.
+        """
 
     def close(self) -> None: ...
     def __enter__(self) -> Self: ...

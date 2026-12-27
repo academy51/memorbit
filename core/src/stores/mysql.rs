@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use chrono::NaiveDateTime;
+use chrono::{DateTime, NaiveDateTime, Utc};
 use mysql::prelude::{FromValue, Queryable};
 use mysql::{
     Conn, DriverError, Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, PooledConn, Row,
@@ -86,18 +86,26 @@ const SEARCH_INDEX: [&str; 3] = [
         FOREIGN KEY (number) REFERENCES memorbit_records (number) ON DELETE CASCADE
     ) ENGINE = InnoDB",
 ];
+/// When a memory stops being found. Null means never.
+const EXPIRY: &str = "
+    ALTER TABLE memorbit_records
+        ADD COLUMN expires_at DATETIME(6),
+        ADD INDEX memorbit_records_expiry (expires_at),
+        ADD INDEX memorbit_records_user_expiry (user_id, expires_at)";
 /// See upgrades.rs. MySQL cannot undo a change to a table, so an upgrade that was
 /// cut short runs again from the start and has to pass over what is already there.
-const UPGRADES: [&[&str]; 2] = [&TABLES, &SEARCH_INDEX];
+const UPGRADES: [&[&str]; 3] = [&TABLES, &SEARCH_INDEX, &[EXPIRY]];
 
 const SELECT_CURRENT: &str = "
 SELECT number, id, user_id, agent_id, text, source, metadata, embedding, created_at,
-       updated_at, version, valid_from, NULL AS valid_to
+       updated_at, version, valid_from, NULL AS valid_to, expires_at
 FROM memorbit_records
 WHERE user_id = :user_id AND (agent_id IS NULL OR agent_id = :agent_id)";
+/// Leaves out what has expired.
+const LIVE: &str = "AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP(6))";
 const SELECT_REPLACED: &str = "
 SELECT NULL AS number, r.id, r.user_id, r.agent_id, h.text, h.source, h.metadata, h.embedding,
-       r.created_at, h.updated_at, h.version, h.valid_from, h.valid_to
+       r.created_at, h.updated_at, h.version, h.valid_from, h.valid_to, NULL
 FROM memorbit_history h JOIN memorbit_records r ON r.id = h.id
 WHERE r.user_id = :user_id AND (r.agent_id IS NULL OR r.agent_id = :agent_id)";
 
@@ -379,15 +387,16 @@ impl Store for MySqlStore {
             "updated_at" => record.updated_at.naive_utc(),
             "version" => record.version,
             "valid_from" => record.valid_from.naive_utc(),
+            "expires_at" => record.expires_at.map(|time| time.naive_utc()),
         };
         retry(|| {
             let mut transaction = connection.start_transaction(TxOpts::default())?;
             transaction.exec_drop(
                 "INSERT INTO memorbit_records
                     (id, user_id, agent_id, text, source, metadata, embedding, created_at,
-                     updated_at, version, valid_from, indexed)
+                     updated_at, version, valid_from, indexed, expires_at)
                  VALUES (:id, :user_id, :agent_id, :text, :source, :metadata, :embedding,
-                     :created_at, :updated_at, :version, :valid_from, :version)",
+                     :created_at, :updated_at, :version, :valid_from, :version, :expires_at)",
                 &params,
             )?;
             let number = transaction.last_insert_id().unwrap_or_default().cast_signed();
@@ -398,7 +407,7 @@ impl Store for MySqlStore {
 
     fn get(&self, id: &str, scope: &Scope) -> Result<Option<Record>> {
         let row = self.connection()?.exec_first(
-            format!("{SELECT_CURRENT} AND id = :id"),
+            format!("{SELECT_CURRENT} {LIVE} AND id = :id"),
             params! { "user_id" => &scope.user_id, "agent_id" => &scope.agent_id, "id" => id },
         )?;
         row.map(to_record).transpose()
@@ -408,7 +417,7 @@ impl Store for MySqlStore {
         // MySQL has no way to say "no limit" other than a very large one.
         let limit = limit.map_or(u64::MAX, |limit| limit as u64);
         let rows: Vec<Row> = self.connection()?.exec(
-            format!("{SELECT_CURRENT} ORDER BY created_at DESC, id DESC LIMIT :limit"),
+            format!("{SELECT_CURRENT} {LIVE} ORDER BY created_at DESC, id DESC LIMIT :limit"),
             params! {
                 "user_id" => &scope.user_id, "agent_id" => &scope.agent_id, "limit" => limit,
             },
@@ -433,7 +442,7 @@ impl Store for MySqlStore {
             let mut transaction = connection.start_transaction(TxOpts::default())?;
             // Locking the row makes other updates of this record wait for this one.
             let row = transaction.exec_first(
-                format!("{SELECT_CURRENT} AND id = :id FOR UPDATE"),
+                format!("{SELECT_CURRENT} {LIVE} AND id = :id FOR UPDATE"),
                 params! { "user_id" => &scope.user_id, "agent_id" => &scope.agent_id, "id" => id },
             )?;
             let Some(row) = row else { return Ok(None) };
@@ -462,7 +471,7 @@ impl Store for MySqlStore {
                 "UPDATE memorbit_records SET
                     text = :text, source = :source, metadata = :metadata, embedding = :embedding,
                     updated_at = :updated_at, version = :version, valid_from = :valid_from,
-                    indexed = IF(:reindex, :version, indexed)
+                    indexed = IF(:reindex, :version, indexed), expires_at = :expires_at
                  WHERE id = :id",
                 params! {
                     "id" => &current.id,
@@ -474,6 +483,7 @@ impl Store for MySqlStore {
                     "version" => current.version,
                     "valid_from" => current.valid_from.naive_utc(),
                     "reindex" => changes.text.is_some(),
+                    "expires_at" => current.expires_at.map(|time| time.naive_utc()),
                 },
             )?;
             if changes.text.is_some() {
@@ -515,6 +525,16 @@ impl Store for MySqlStore {
         Ok(connection.affected_rows())
     }
 
+    fn delete_expired(&self, now: DateTime<Utc>) -> Result<u64> {
+        let mut connection = self.connection()?;
+        let params = params! { "now" => now.naive_utc() };
+        retry(|| {
+            Ok(connection
+                .exec_drop("DELETE FROM memorbit_records WHERE expires_at <= :now", &params)?)
+        })?;
+        Ok(connection.affected_rows())
+    }
+
     fn register_embedding(&self, model: &EmbeddingModel) -> Result<EmbeddingModel> {
         let mut connection = self.connection()?;
         let params = params! { "name" => &model.name, "dimensions" => model.dimensions };
@@ -552,13 +572,17 @@ impl Store for MySqlStore {
         };
 
         let sketch = QuerySketch::new(embedding);
+        let (shared, own) = keys("");
         let sketch_column = if sketch.sketch.is_some() { "sketch" } else { "NULL" };
         let members = connection.exec_map(
             format!(
                 "SELECT number, created_at, words, {sketch_column} FROM memorbit_sketches
-                 WHERE scope IN (?, ?)"
+                 WHERE scope IN (?, ?) AND number NOT IN (
+                     SELECT number FROM memorbit_records
+                     WHERE user_id = ? AND expires_at <= UTC_TIMESTAMP(6)
+                 )"
             ),
-            keys(""),
+            (shared, own, &scope.user_id),
             |(number, created_at, words, theirs): (_, _, _, Option<Vec<u8>>)| Member {
                 number,
                 created_at,
@@ -600,7 +624,7 @@ impl Store for MySqlStore {
 
         let rows: Vec<Row> = connection.exec(
             format!(
-                "{SELECT_CURRENT} AND number IN ({})",
+                "{SELECT_CURRENT} {LIVE} AND number IN ({})",
                 numbers(&mut ranked.iter().map(|&(number, _)| number))
             ),
             params! { "user_id" => &scope.user_id, "agent_id" => &scope.agent_id },
@@ -649,6 +673,8 @@ fn to_record(mut row: Row) -> Result<Record> {
         version: take(&mut row, "version")?,
         valid_from: take::<NaiveDateTime>(&mut row, "valid_from")?.and_utc(),
         valid_to: take::<Option<NaiveDateTime>>(&mut row, "valid_to")?.map(|time| time.and_utc()),
+        expires_at: take::<Option<NaiveDateTime>>(&mut row, "expires_at")?
+            .map(|time| time.and_utc()),
     })
 }
 

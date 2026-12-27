@@ -91,6 +91,10 @@ impl Store for PythonStore {
         self.with(|store| store.call_method1("delete_all", (user_id, agent_id))?.extract())
     }
 
+    fn delete_expired(&self, now: DateTime<Utc>) -> core::Result<u64> {
+        self.with(|store| store.call_method1("delete_expired", (now,))?.extract())
+    }
+
     fn register_embedding(&self, ours: &EmbeddingModel) -> core::Result<EmbeddingModel> {
         self.with(|store| {
             let class = model(store.py(), &EMBEDDING_MODEL, "EmbeddingModel")?;
@@ -172,6 +176,9 @@ fn from_record(record: &Bound<'_, PyAny>) -> PyResult<core::Record> {
     let time = |name: &str| -> PyResult<DateTime<Utc>> {
         Ok(record.getattr(name)?.extract::<DateTime<FixedOffset>>()?.to_utc())
     };
+    let optional_time = |name: &str| {
+        if record.getattr(name)?.is_none() { Ok(None) } else { time(name).map(Some) }
+    };
     Ok(core::Record {
         id: record.getattr("id")?.extract()?,
         text: record.getattr("text")?.extract()?,
@@ -184,10 +191,7 @@ fn from_record(record: &Bound<'_, PyAny>) -> PyResult<core::Record> {
         embedding: record.getattr("embedding")?.extract()?,
         version: record.getattr("version")?.extract()?,
         valid_from: time("valid_from")?,
-        valid_to: if record.getattr("valid_to")?.is_none() {
-            None
-        } else {
-            Some(time("valid_to")?)
-        },
+        valid_to: optional_time("valid_to")?,
+        expires_at: optional_time("expires_at")?,
     })
 }

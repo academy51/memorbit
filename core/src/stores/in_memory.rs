@@ -2,6 +2,8 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
+use chrono::{DateTime, Utc};
+
 use crate::ranking::{Bm25, combine, cosine, count_words, query_words};
 use crate::{Changes, EmbeddingModel, Error, Record, Result, Scope, SearchResult, Store};
 
@@ -32,9 +34,11 @@ impl Contents {
         self.entries.get(id).filter(|entry| scope.contains(&entry.current))
     }
 
-    fn in_scope(&self, scope: &Scope) -> impl Iterator<Item = &Entry> {
+    /// Every record in the scope that has not expired.
+    fn unexpired(&self, scope: &Scope) -> impl Iterator<Item = &Entry> {
+        let now = Utc::now();
         let ids = self.users.get(&scope.user_id).into_iter().flatten();
-        ids.filter_map(|id| self.get(id, scope))
+        ids.filter_map(|id| self.get(id, scope)).filter(move |e| !e.current.is_expired(now))
     }
 
     fn remove(&mut self, id: &str) {
@@ -69,12 +73,13 @@ impl Store for InMemoryStore {
     }
 
     fn get(&self, id: &str, scope: &Scope) -> Result<Option<Record>> {
-        Ok(self.lock().get(id, scope).map(|entry| entry.current.clone()))
+        let found = self.lock().get(id, scope).map(|entry| entry.current.clone());
+        Ok(found.filter(|record| !record.is_expired(Utc::now())))
     }
 
     fn recent(&self, scope: &Scope, limit: Option<usize>) -> Result<Vec<Record>> {
         let contents = self.lock();
-        let mut found: Vec<_> = contents.in_scope(scope).map(|entry| &entry.current).collect();
+        let mut found: Vec<_> = contents.unexpired(scope).map(|entry| &entry.current).collect();
         found.sort_by_key(|record| Reverse((record.created_at, &record.id)));
         Ok(found.into_iter().take(limit.unwrap_or(usize::MAX)).cloned().collect())
     }
@@ -87,8 +92,10 @@ impl Store for InMemoryStore {
 
     fn update(&self, id: &str, scope: &Scope, changes: &Changes) -> Result<Option<Record>> {
         let mut contents = self.lock();
-        let entry = contents.entries.get_mut(id).filter(|entry| scope.contains(&entry.current));
-        let Some(entry) = entry else { return Ok(None) };
+        let visible = |entry: &&mut Entry| {
+            scope.contains(&entry.current) && !entry.current.is_expired(Utc::now())
+        };
+        let Some(entry) = contents.entries.get_mut(id).filter(visible) else { return Ok(None) };
         let revision = entry.current.clone().revise(changes);
         entry.replaced.extend(revision.replaced);
         entry.current = revision.current;
@@ -117,6 +124,15 @@ impl Store for InMemoryStore {
         Ok(ids.len() as u64)
     }
 
+    fn delete_expired(&self, now: DateTime<Utc>) -> Result<u64> {
+        let mut contents = self.lock();
+        let expired = |entry: &&Entry| entry.current.is_expired(now);
+        let ids: Vec<_> =
+            contents.entries.values().filter(expired).map(|e| e.current.id.clone()).collect();
+        ids.iter().for_each(|id| contents.remove(id));
+        Ok(ids.len() as u64)
+    }
+
     fn register_embedding(&self, model: &EmbeddingModel) -> Result<EmbeddingModel> {
         Ok(self.embedding.get_or_init(|| model.clone()).clone())
     }
@@ -129,7 +145,7 @@ impl Store for InMemoryStore {
         limit: usize,
     ) -> Result<Vec<SearchResult>> {
         let contents = self.lock();
-        let entries: Vec<_> = contents.in_scope(scope).collect();
+        let entries: Vec<_> = contents.unexpired(scope).collect();
         let bm25 = Bm25::new(entries.len(), entries.iter().map(|e| u64::from(e.words.1)).sum());
         let mut keyword = vec![0.0; entries.len()];
         for word in query_words(query) {
