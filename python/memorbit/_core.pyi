@@ -1,0 +1,106 @@
+from collections.abc import Callable, Iterable, Mapping
+from os import PathLike
+from typing import Any
+
+from typing_extensions import Self
+
+from ._models import Record, SearchResult
+
+class StorageError(Exception):
+    """The database failed."""
+
+class Store:
+    """A built-in storage backend. Create one of its subclasses."""
+
+    def close(self) -> None: ...
+
+class InMemoryStore(Store):
+    """Keeps memories in a map. They are gone when the process ends."""
+
+    def __new__(cls) -> Self: ...
+
+class SQLiteStore(Store):
+    """Keeps memories in one SQLite file. Safe to share between threads."""
+
+    def __new__(cls, path: str | PathLike[str]) -> Self: ...
+
+class PostgresStore(Store):
+    """Keeps memories in Postgres, including hosted Postgres such as Supabase.
+
+    Pass create_table=False if the table exists and the role may not create
+    tables. Pass ssl_root_cert, a PEM file, to check the server's certificate.
+    """
+
+    def __new__(
+        cls,
+        url: str,
+        *,
+        max_connections: int = 10,
+        create_table: bool = True,
+        ssl_root_cert: str | PathLike[str] | None = None,
+    ) -> Self: ...
+
+class Memory:
+    """Long-term memory for agents, scoped by user and, optionally, by agent.
+
+    With no store, memories stay in this process. Pass an embedder, any
+    function from text to a vector, to search by meaning as well as by keyword.
+    """
+
+    def __new__(
+        cls,
+        store: Store | None = None,
+        *,
+        embedder: Callable[[str], Iterable[float]] | None = None,
+    ) -> Self: ...
+    def add(
+        self,
+        text: str,
+        *,
+        user_id: str,
+        agent_id: str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> Record:
+        """Store a memory. Without agent_id, all of the user's agents share it."""
+
+    def search(
+        self, query: str, *, user_id: str, agent_id: str | None = None, limit: int = 5
+    ) -> list[SearchResult]:
+        """Return the memories that best match the query, highest score first."""
+
+    def get(self, id: str, *, user_id: str, agent_id: str | None = None) -> Record | None: ...
+    def recent(
+        self, *, user_id: str, agent_id: str | None = None, limit: int | None = None
+    ) -> list[Record]:
+        """Return memories newest first."""
+
+    def history(self, id: str, *, user_id: str, agent_id: str | None = None) -> list[Record]:
+        """Return every version of a memory, newest first. The first is the current one."""
+
+    def update(
+        self,
+        id: str,
+        *,
+        user_id: str,
+        agent_id: str | None = None,
+        text: str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> Record | None:
+        """Replace the text, the metadata, or both. Return None if not in scope.
+
+        The id stays the same. New text keeps the old version in the history;
+        replaced metadata is not kept.
+        """
+
+    def forget(self, id: str, *, user_id: str, agent_id: str | None = None) -> bool:
+        """Permanently delete one memory and its history. Return whether it existed in scope."""
+
+    def forget_agent(self, *, user_id: str, agent_id: str) -> int:
+        """Permanently delete one agent's own memories of a user, keeping shared ones."""
+
+    def forget_user(self, *, user_id: str) -> int:
+        """Permanently delete everything about a user, across all agents."""
+
+    def close(self) -> None: ...
+    def __enter__(self) -> Self: ...
+    def __exit__(self, *exc: object) -> None: ...

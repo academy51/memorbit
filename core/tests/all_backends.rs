@@ -1,0 +1,174 @@
+//! The contract every backend must meet, run from Rust. The fuller suite is in
+//! the Python tests. To check your own backend, add it to `backends!`.
+
+use std::sync::Arc;
+
+use memorbit::stores::{InMemoryStore, PostgresOptions, PostgresStore, SqliteStore};
+use memorbit::{Memory, Metadata, Record, Scope, Store};
+
+/// Keeps whatever a backend needs alive, and cleans it up afterwards.
+struct Backend {
+    store: Arc<dyn Store>,
+    _cleanup: Option<Box<dyn std::any::Any>>,
+}
+
+struct DropSchema {
+    url: String,
+    schema: String,
+}
+
+impl Drop for DropSchema {
+    fn drop(&mut self) {
+        let mut admin = postgres::Client::connect(&self.url, postgres::NoTls).unwrap();
+        admin.batch_execute(&format!("DROP SCHEMA {} CASCADE", self.schema)).unwrap();
+    }
+}
+
+fn in_memory() -> Option<Backend> {
+    Some(Backend { store: Arc::new(InMemoryStore::default()), _cleanup: None })
+}
+
+fn sqlite() -> Option<Backend> {
+    let folder = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(folder.path().join("memory.db")).unwrap();
+    Some(Backend { store: Arc::new(store), _cleanup: Some(Box::new(folder)) })
+}
+
+/// Runs in its own schema, or not at all without MEMORBIT_TEST_POSTGRES.
+fn postgres_server() -> Option<Backend> {
+    let Ok(url) = std::env::var("MEMORBIT_TEST_POSTGRES") else {
+        eprintln!("SKIPPED: set MEMORBIT_TEST_POSTGRES to a connection URL to run this");
+        return None;
+    };
+    let nanos = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let thread = format!("{:?}", std::thread::current().id()).replace(['(', ')'], "");
+    let schema = format!("memorbit_test_{nanos}_{thread}").to_lowercase();
+    postgres::Client::connect(&url, postgres::NoTls)
+        .unwrap()
+        .batch_execute(&format!("CREATE SCHEMA {schema}"))
+        .unwrap();
+    let cleanup = DropSchema { url: url.clone(), schema: schema.clone() };
+    let separator = if url.contains('?') { '&' } else { '?' };
+    let scoped = format!("{url}{separator}options=-c%20search_path%3D{schema}");
+    let store = PostgresStore::connect(&scoped, PostgresOptions::default()).unwrap();
+    Some(Backend { store: Arc::new(store), _cleanup: Some(Box::new(cleanup)) })
+}
+
+macro_rules! backends {
+    ($($backend:ident),*; $tests:tt) => { $(backends!(@one $backend $tests);)* };
+    (@one $backend:ident { $($test:ident),* $(,)? }) => {
+        mod $backend {
+            $(#[test] fn $test() {
+                if let Some(backend) = super::$backend() {
+                    super::$test(backend.store.clone());
+                }
+            })*
+        }
+    };
+}
+
+backends!(in_memory, sqlite, postgres_server; {
+    records_round_trip,
+    scopes_are_enforced,
+    update_changes_only_what_is_given,
+    update_keeps_history,
+    search_uses_words_and_meaning,
+    forgetting_in_bulk,
+});
+
+fn metadata(json: &str) -> Metadata {
+    serde_json::from_str(json).unwrap()
+}
+
+fn records_round_trip(store: Arc<dyn Store>) {
+    let memory = Memory::new(store).with_embedder(Box::new(|_| Ok(vec![0.1, -2.5, 3e-8])));
+    let scope = Scope::agent("u1", "a1");
+    let data = metadata(r#"{"z": 1.50, "a": [null, "é"], "big": 1180591620717411303424}"#);
+    let first = memory.add("తెలుగు 🎵", &scope, data).unwrap();
+    let second = memory.add("second", &scope, Metadata::new()).unwrap();
+    assert_eq!(memory.get(&first.id, &scope).unwrap(), Some(first.clone()));
+    assert_eq!(memory.recent(&scope, None).unwrap(), [second.clone(), first]);
+    assert_eq!(memory.recent(&scope, Some(1)).unwrap(), [second]);
+}
+
+fn scopes_are_enforced(store: Arc<dyn Store>) {
+    let memory = Memory::new(store);
+    let owner = Scope::agent("u1", "a1");
+    let record = memory.add("pizza", &owner, Metadata::new()).unwrap();
+    for outsider in [Scope::user("u1"), Scope::agent("u1", "a2"), Scope::agent("u2", "a1")] {
+        assert_eq!(memory.get(&record.id, &outsider).unwrap(), None);
+        assert!(memory.recent(&outsider, None).unwrap().is_empty());
+        assert!(memory.search("pizza", &outsider, 5).unwrap().is_empty());
+        assert_eq!(memory.update(&record.id, &outsider, Some("x"), None).unwrap(), None);
+        assert!(!memory.forget(&record.id, &outsider).unwrap());
+    }
+    assert_eq!(memory.get(&record.id, &owner).unwrap(), Some(record));
+
+    let shared = memory.add("shared", &Scope::user("u1"), Metadata::new()).unwrap();
+    assert_eq!(memory.get(&shared.id, &owner).unwrap(), Some(shared));
+}
+
+fn update_changes_only_what_is_given(store: Arc<dyn Store>) {
+    let scope = Scope::user("u1");
+    let embedded =
+        Memory::new(store.clone()).with_embedder(Box::new(|text| Ok(vec![text.len() as f32])));
+    let added = embedded.add("Pune", &scope, metadata(r#"{"k": 1}"#)).unwrap();
+
+    let updated = embedded.update(&added.id, &scope, Some("Delhi"), None).unwrap().unwrap();
+    assert_eq!((updated.text.as_str(), &updated.metadata), ("Delhi", &added.metadata));
+    assert_eq!(updated.embedding, Some(vec![5.0]));
+    assert_eq!(updated.created_at, added.created_at);
+    assert_eq!(embedded.get(&added.id, &scope).unwrap(), Some(updated));
+
+    let plain = Memory::new(store);
+    let updated = plain.update(&added.id, &scope, None, Some(Metadata::new())).unwrap().unwrap();
+    assert_eq!((updated.text.as_str(), updated.metadata.len()), ("Delhi", 0));
+    assert_eq!(updated.embedding, Some(vec![5.0]));
+    // The old vector would describe the wrong text.
+    let updated = plain.update(&added.id, &scope, Some("Goa"), None).unwrap().unwrap();
+    assert_eq!(updated.embedding, None);
+}
+
+fn update_keeps_history(store: Arc<dyn Store>) {
+    let memory = Memory::new(store);
+    let scope = Scope::user("u1");
+    let added = memory.add("works at Acme", &scope, Metadata::new()).unwrap();
+    let updated = memory.update(&added.id, &scope, Some("works at Globex"), None).unwrap().unwrap();
+    let replaced = Record { valid_to: Some(updated.valid_from), ..added.clone() };
+    assert_eq!((updated.version, updated.valid_to), (2, None));
+    assert_eq!(memory.history(&added.id, &scope).unwrap(), [updated.clone(), replaced]);
+    assert!(memory.history(&added.id, &Scope::user("u2")).unwrap().is_empty());
+    assert!(memory.search("Acme", &scope, 5).unwrap().is_empty());
+    assert_eq!(memory.recent(&scope, None).unwrap(), [updated]);
+
+    assert!(memory.forget(&added.id, &scope).unwrap());
+    assert!(memory.history(&added.id, &scope).unwrap().is_empty());
+}
+
+fn search_uses_words_and_meaning(store: Arc<dyn Store>) {
+    let scope = Scope::user("u1");
+    let food = |text: &str| -> Vec<f32> {
+        let about_food = text.contains("sushi") || text.contains("dinner");
+        if about_food { vec![1.0, 0.0] } else { vec![0.0, 1.0] }
+    };
+    let memory = Memory::new(store.clone()).with_embedder(Box::new(move |text| Ok(food(text))));
+    memory.add("loves sushi", &scope, Metadata::new()).unwrap();
+    memory.add("flight to Paris", &scope, Metadata::new()).unwrap();
+    assert_eq!(memory.search("dinner", &scope, 5).unwrap()[0].record.text, "loves sushi");
+
+    let words = Memory::new(store);
+    assert!(words.search("dinner", &scope, 5).unwrap().is_empty());
+    assert_eq!(words.search("Paris?", &scope, 5).unwrap()[0].record.text, "flight to Paris");
+}
+
+fn forgetting_in_bulk(store: Arc<dyn Store>) {
+    let memory = Memory::new(store);
+    for scope in [Scope::user("u1"), Scope::agent("u1", "a1"), Scope::agent("u1", "a2")] {
+        memory.add("x", &scope, Metadata::new()).unwrap();
+    }
+    memory.add("x", &Scope::user("u2"), Metadata::new()).unwrap();
+    assert_eq!(memory.forget_agent("u1", "a1").unwrap(), 1);
+    assert_eq!(memory.recent(&Scope::agent("u1", "a2"), None).unwrap().len(), 2);
+    assert_eq!(memory.forget_user("u1").unwrap(), 2);
+    assert_eq!(memory.recent(&Scope::user("u2"), None).unwrap().len(), 1);
+}

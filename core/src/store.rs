@@ -1,0 +1,147 @@
+use chrono::{DateTime, Utc};
+
+use crate::{Result, rank_records};
+
+pub type Metadata = serde_json::Map<String, serde_json::Value>;
+
+/// Whose memories an operation may touch.
+///
+/// With an agent, the scope covers that agent's own memories and the user's
+/// shared ones. Without one, it covers only the shared ones.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scope {
+    pub user_id: String,
+    pub agent_id: Option<String>,
+}
+
+impl Scope {
+    pub fn user(user_id: impl Into<String>) -> Self {
+        Self { user_id: user_id.into(), agent_id: None }
+    }
+
+    pub fn agent(user_id: impl Into<String>, agent_id: impl Into<String>) -> Self {
+        Self { user_id: user_id.into(), agent_id: Some(agent_id.into()) }
+    }
+
+    pub fn contains(&self, record: &Record) -> bool {
+        record.user_id == self.user_id
+            && (record.agent_id.is_none() || record.agent_id == self.agent_id)
+    }
+}
+
+/// One version of a memory. `agent_id` is `None` when all the user's agents share it.
+///
+/// The id stays the same when the text changes, and `version` goes up by one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Record {
+    pub id: String,
+    pub text: String,
+    pub user_id: String,
+    pub agent_id: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub metadata: Metadata,
+    pub embedding: Option<Vec<f32>>,
+    pub version: i32,
+    /// When this text was saved.
+    pub valid_from: DateTime<Utc>,
+    /// When newer text replaced it. `None` for the current version.
+    pub valid_to: Option<DateTime<Utc>>,
+}
+
+impl Record {
+    /// Works out what an update should store. Backends call this on the current
+    /// record, inside the same transaction that saves the result.
+    pub fn revise(self, changes: &Changes) -> Revision {
+        let mut current = self.clone();
+        current.updated_at = changes.updated_at;
+        if let Some(metadata) = &changes.metadata {
+            current.metadata = metadata.clone();
+        }
+        let mut replaced = None;
+        if let Some(new) = &changes.text {
+            current.embedding = new.embedding.clone();
+            if new.text != self.text {
+                // Never earlier than valid_from, even if the clock went back.
+                let now = changes.updated_at.max(self.valid_from);
+                current.text = new.text.clone();
+                current.version += 1;
+                current.valid_from = now;
+                replaced = Some(Self { valid_to: Some(now), ..self });
+            }
+        }
+        Revision { current, replaced }
+    }
+}
+
+/// The result of an update: the new current record, and the version to keep as
+/// history if the text changed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Revision {
+    pub current: Record,
+    pub replaced: Option<Record>,
+}
+
+/// The fields an update sets. `None` leaves a field as it is.
+#[derive(Clone, Debug)]
+pub struct Changes {
+    pub updated_at: DateTime<Utc>,
+    pub text: Option<NewText>,
+    pub metadata: Option<Metadata>,
+}
+
+/// New text always replaces the embedding too, since the old one no longer fits.
+#[derive(Clone, Debug)]
+pub struct NewText {
+    pub text: String,
+    pub embedding: Option<Vec<f32>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SearchResult {
+    pub record: Record,
+    pub score: f64,
+}
+
+/// Implement this to add a backend.
+///
+/// Every method that takes a [`Scope`] must enforce it inside the storage
+/// query. A record outside the scope is treated like one that does not exist.
+/// Only `history` returns replaced versions; everything else sees current ones.
+pub trait Store: Send + Sync {
+    fn insert(&self, record: &Record) -> Result<()>;
+
+    fn get(&self, id: &str, scope: &Scope) -> Result<Option<Record>>;
+
+    /// Returns the records in scope, newest first.
+    fn recent(&self, scope: &Scope, limit: Option<usize>) -> Result<Vec<Record>>;
+
+    /// Returns every version of one record, newest first, or nothing if it is
+    /// not in scope.
+    fn history(&self, id: &str, scope: &Scope) -> Result<Vec<Record>>;
+
+    /// Atomically applies the changes with [`Record::revise`], keeps the replaced
+    /// version if there is one, and returns the current record.
+    fn update(&self, id: &str, scope: &Scope, changes: &Changes) -> Result<Option<Record>>;
+
+    /// Deletes a record with all its versions. Returns whether it was in scope.
+    fn delete(&self, id: &str, scope: &Scope) -> Result<bool>;
+
+    /// Deletes all of a user's records with all their versions, or only those
+    /// owned by one agent. Returns the number of records, not versions.
+    fn delete_all(&self, user_id: &str, agent_id: Option<&str>) -> Result<u64>;
+
+    /// Returns the best matches, highest score first.
+    ///
+    /// This default reads the whole scope and ranks it here, so every backend
+    /// gives the same results. Override it to use a native index.
+    fn search(
+        &self,
+        scope: &Scope,
+        query: &str,
+        embedding: Option<&[f32]>,
+        limit: usize,
+    ) -> Result<Vec<SearchResult>> {
+        Ok(rank_records(self.recent(scope, None)?, query, embedding, limit))
+    }
+}

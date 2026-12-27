@@ -1,0 +1,23 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "memorbit"
+version = "0.0.1"
+description = "Pluggable long-term memory for AI agents and chat agents"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "psycopg[binary]>=3.2"]
+
+[tool.maturin]
+manifest-path = "python/Cargo.toml"
+python-source = "python"
+module-name = "memorbit._core"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

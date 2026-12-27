@@ -1,0 +1,23 @@
+//! Long-term memory for AI agents and chat agents, with pluggable storage.
+//!
+//! ```
+//! use memorbit::{Memory, Metadata, Scope};
+//!
+//! let memory = Memory::in_memory();
+//! let sam = Scope::user("sam");
+//! memory.add("Allergic to peanuts", &sam, Metadata::new())?;
+//! let found = memory.search("Any peanuts in this?", &sam, 5)?;
+//! assert_eq!(found[0].record.text, "Allergic to peanuts");
+//! # Ok::<(), memorbit::Error>(())
+//! ```
+
+mod error;
+mod memory;
+mod ranking;
+mod store;
+pub mod stores;
+
+pub use error::{BoxError, Error, Result};
+pub use memory::{Embedder, Memory};
+pub use ranking::rank_records;
+pub use store::{Changes, Metadata, NewText, Record, Revision, Scope, SearchResult, Store};

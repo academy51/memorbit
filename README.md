@@ -1,0 +1,175 @@
+# memorbit
+
+Long-term memory for AI agents and chat agents. A Rust core with Python
+bindings. Start in memory, then move to SQLite or Postgres by changing one line.
+
+> Early version. The API may change, and it is not on PyPI or crates.io yet, so
+> install it from this folder.
+
+## Install
+
+From a copy of this folder, with Python 3.10 or newer and
+[Rust](https://rustup.rs). On Linux you also need a C compiler, `pkg-config` and
+the OpenSSL headers (`apt install build-essential pkg-config libssl-dev`).
+
+```sh
+pip install .
+```
+
+## Use it from Python
+
+```python
+from memorbit import Memory, SQLiteStore
+
+memory = Memory(SQLiteStore("memory.db"))  # or Memory() to keep it in memory
+
+fact = memory.add("Allergic to peanuts", user_id="sam")
+memory.add("Prefers short answers", user_id="sam", agent_id="support")
+
+for result in memory.search("Any peanuts in this?", user_id="sam", agent_id="support"):
+    print(result.score, result.record.text)
+
+memory.update(fact.id, user_id="sam", text="Allergic to all nuts")
+memory.forget(fact.id, user_id="sam")
+```
+
+`memory.recent()` lists the newest memories and `memory.get()` fetches one.
+
+### When a fact changes
+
+An update keeps the same id and keeps the old text as history. Searches return
+only the current text.
+
+```python
+job = memory.add("Works at Acme", user_id="sam")
+memory.update(job.id, user_id="sam", text="Works at Globex")
+
+for version in memory.history(job.id, user_id="sam"):  # newest first
+    print(version.text, version.valid_from, version.valid_to)
+```
+
+`valid_to` is `None` for the current version. Changing only the metadata edits it
+in place and keeps no history. Forgetting a memory deletes all its versions.
+
+### Who sees what
+
+| Call with | Finds and can change |
+| --- | --- |
+| `user_id` | memories shared by all of that user's agents |
+| `user_id` and `agent_id` | that agent's own memories, plus the shared ones |
+
+One user's memories are never returned for another user. A memory outside the
+scope behaves as if it does not exist. The ids are trusted as given, so take
+`user_id` from your login session, not from the model or the request body.
+
+To delete in bulk, use `forget_agent(user_id=..., agent_id=...)` for one agent's
+own memories, or `forget_user(user_id=...)` for everything about a user. Both
+delete the history too. Database backups are yours to manage.
+
+## A chat agent that remembers
+
+[examples/chat_agent.py](examples/chat_agent.py) runs without an API key. The heart of it:
+
+```python
+def reply(self, text):
+    found = self.memory.search(text, **self.scope)         # 1. recall
+    facts = "\n".join(f"- {r.record.text}" for r in found)
+    answer = self.llm([
+        {"role": "system", "content": f"What you know about this user:\n{facts}"},
+        {"role": "user", "content": text},
+    ])                                                     # 2. answer
+    self.memory.add(text, **self.scope)                    # 3. remember
+    return answer
+```
+
+Run it, say "My dog is called Rex", quit, run it again and ask "What is my dog called?".
+
+## Search by meaning
+
+By default search matches words, so "dinner" does not find "loves sushi". Pass
+any function that turns text into a vector to match by meaning as well:
+
+```python
+memory = Memory(store, embedder=lambda text: my_model.embed(text))
+```
+
+If you change to another embedding model, add your memories again. Vectors from
+different models cannot be compared, and this version does not detect the
+change: vectors of another length are ignored, so those memories match by word only.
+
+## Storage
+
+| Backend | Create it with | Good for |
+| --- | --- | --- |
+| In memory | `InMemoryStore()` | tests and short-lived agents |
+| SQLite | `SQLiteStore("memory.db")` | local apps on one machine |
+| Postgres | `PostgresStore("postgresql://...")` | servers and several processes |
+
+**Supabase** is Postgres, so pass the connection string from your project's
+Connect dialog to `PostgresStore`.
+
+- The store turns on row level security for its tables when it finds Supabase's
+  public `anon` role, so the public web API cannot read memories.
+- It uses no named prepared statements, which Supabase's transaction pooler does
+  not support.
+- Connections are encrypted when the server offers it. To also check the server's
+  identity, download the certificate from your database settings and pass
+  `ssl_root_cert="path/to/certificate.crt"`.
+
+This was tested on plain Postgres 16 with an `anon` role added, and not yet on a
+real Supabase project or through a pooler.
+
+**Your own database:** implement the `Store` trait in Rust
+([core/src/store.rs](core/src/store.rs)). It has seven methods: `insert`, `get`,
+`recent`, `history`, `update`, `delete` and `delete_all`. Search works without extra code;
+override `search` to use a native index. Add your backend to
+[core/tests/all_backends.rs](core/tests/all_backends.rs) to check it. Backends
+written in Python are not supported yet.
+
+## Use it from Rust
+
+```rust
+use memorbit::{Memory, Metadata, Scope, stores::SqliteStore};
+use std::sync::Arc;
+
+let memory = Memory::new(Arc::new(SqliteStore::open("memory.db")?));
+let sam = Scope::user("sam");
+memory.add("Allergic to peanuts", &sam, Metadata::new())?;
+let found = memory.search("Any peanuts in this?", &sam, 5)?;
+```
+
+## Limits today
+
+- Search reads all memories in scope and ranks them. On a small cloud machine,
+  1,000 memories took 2 to 8 ms, or 9 to 29 ms with 1,536-number vectors, and
+  10,000 memories took 27 to 50 ms without vectors.
+  Native indexes (SQLite FTS5, pgvector) are the next step for larger sets.
+- Word search has no stemming ("dogs" does not match "dog"), ignores common
+  English words, and does not split Chinese, Japanese or Thai into words.
+- The balance between word and meaning scores is a starting guess, not tuned.
+- Memories are saved as given. Nothing extracts facts, merges duplicates or
+  expires old memories. You decide when a new fact replaces an old one, by
+  calling `update`.
+- You can read one memory's history, but not search as of a past date.
+- There are no database migrations yet.
+- Calls are synchronous. Python threads can run at the same time as a call.
+
+## Tests
+
+```sh
+python -m venv .venv && . .venv/bin/activate
+pip install maturin pytest 'psycopg[binary]'
+maturin develop && pytest   # every backend, from Python
+cargo test -p memorbit     # every backend, from Rust
+```
+
+Postgres tests do not run unless you point them at a server. They create and
+drop their own schema:
+
+```sh
+export MEMORBIT_TEST_POSTGRES=postgresql://user:password@localhost/dbname
+```
+
+## Licence
+
+[MIT](LICENSE). Free to use, change and share.

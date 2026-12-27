@@ -1,0 +1,357 @@
+//! Python bindings. The behaviour lives in the core crate; this only converts.
+
+use std::path::PathBuf;
+use std::sync::{Arc, PoisonError, RwLock};
+
+use ::memorbit as core;
+use core::stores::{PostgresOptions, SqliteStore};
+use core::{BoxError, Changes, Error, Metadata, Scope, Store};
+use pyo3::exceptions::{PyException, PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
+use pyo3::types::{PyDict, PyType};
+
+pyo3::create_exception!(memorbit, StorageError, PyException, "The database failed.");
+
+/// A store that Python can close while other objects still refer to it.
+#[derive(Clone)]
+struct Handle(Arc<RwLock<Option<Arc<dyn Store>>>>);
+
+impl Handle {
+    fn new(store: impl Store + 'static) -> Self {
+        Self(Arc::new(RwLock::new(Some(Arc::new(store)))))
+    }
+
+    fn open(&self) -> core::Result<Arc<dyn Store>> {
+        let store = self.0.read().unwrap_or_else(PoisonError::into_inner).clone();
+        store.ok_or_else(|| Error::storage("the store is closed"))
+    }
+
+    fn close(&self) {
+        let store = self.0.write().unwrap_or_else(PoisonError::into_inner).take();
+        drop(store);
+    }
+}
+
+impl Store for Handle {
+    fn insert(&self, record: &core::Record) -> core::Result<()> {
+        self.open()?.insert(record)
+    }
+
+    fn get(&self, id: &str, scope: &Scope) -> core::Result<Option<core::Record>> {
+        self.open()?.get(id, scope)
+    }
+
+    fn recent(&self, scope: &Scope, limit: Option<usize>) -> core::Result<Vec<core::Record>> {
+        self.open()?.recent(scope, limit)
+    }
+
+    fn history(&self, id: &str, scope: &Scope) -> core::Result<Vec<core::Record>> {
+        self.open()?.history(id, scope)
+    }
+
+    fn update(
+        &self,
+        id: &str,
+        scope: &Scope,
+        changes: &Changes,
+    ) -> core::Result<Option<core::Record>> {
+        self.open()?.update(id, scope, changes)
+    }
+
+    fn delete(&self, id: &str, scope: &Scope) -> core::Result<bool> {
+        self.open()?.delete(id, scope)
+    }
+
+    fn delete_all(&self, user_id: &str, agent_id: Option<&str>) -> core::Result<u64> {
+        self.open()?.delete_all(user_id, agent_id)
+    }
+
+    fn search(
+        &self,
+        scope: &Scope,
+        query: &str,
+        embedding: Option<&[f32]>,
+        limit: usize,
+    ) -> core::Result<Vec<core::SearchResult>> {
+        self.open()?.search(scope, query, embedding, limit)
+    }
+}
+
+#[pyclass(frozen, subclass, name = "Store", module = "memorbit")]
+struct PyStore(Handle);
+
+#[pymethods]
+impl PyStore {
+    fn close(&self, py: Python<'_>) {
+        py.detach(|| self.0.close());
+    }
+}
+
+#[pyclass(frozen, extends = PyStore, module = "memorbit")]
+struct InMemoryStore;
+
+#[pymethods]
+impl InMemoryStore {
+    #[new]
+    fn new() -> PyClassInitializer<Self> {
+        PyClassInitializer::from(PyStore(Handle::new(core::stores::InMemoryStore::default())))
+            .add_subclass(Self)
+    }
+}
+
+#[pyclass(frozen, extends = PyStore, module = "memorbit")]
+struct SQLiteStore;
+
+#[pymethods]
+impl SQLiteStore {
+    #[new]
+    fn new(py: Python<'_>, path: PathBuf) -> PyResult<PyClassInitializer<Self>> {
+        let store = py.detach(|| SqliteStore::open(path)).map_err(to_py_err)?;
+        Ok(PyClassInitializer::from(PyStore(Handle::new(store))).add_subclass(Self))
+    }
+}
+
+#[pyclass(frozen, extends = PyStore, module = "memorbit")]
+struct PostgresStore;
+
+#[pymethods]
+impl PostgresStore {
+    #[new]
+    #[pyo3(signature = (url, *, max_connections=10, create_table=true, ssl_root_cert=None))]
+    fn new(
+        py: Python<'_>,
+        url: &str,
+        max_connections: u32,
+        create_table: bool,
+        ssl_root_cert: Option<PathBuf>,
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let options = PostgresOptions { max_connections, create_table, ssl_root_cert };
+        let store =
+            py.detach(|| core::stores::PostgresStore::connect(url, options)).map_err(to_py_err)?;
+        Ok(PyClassInitializer::from(PyStore(Handle::new(store))).add_subclass(Self))
+    }
+}
+
+#[pyclass(frozen, module = "memorbit")]
+struct Memory {
+    inner: core::Memory,
+    store: Handle,
+}
+
+#[pymethods]
+impl Memory {
+    #[new]
+    #[pyo3(signature = (store=None, *, embedder=None))]
+    fn new(store: Option<PyRef<'_, PyStore>>, embedder: Option<Py<PyAny>>) -> Self {
+        let store = store.map_or_else(
+            || Handle::new(core::stores::InMemoryStore::default()),
+            |store| store.0.clone(),
+        );
+        let mut inner = core::Memory::new(Arc::new(store.clone()));
+        if let Some(embedder) = embedder {
+            inner = inner.with_embedder(Box::new(move |text| {
+                Python::attach(|py| embed(py, &embedder, text)).map_err(BoxError::from)
+            }));
+        }
+        Self { inner, store }
+    }
+
+    #[pyo3(signature = (text, *, user_id, agent_id=None, metadata=None))]
+    fn add<'py>(
+        &self,
+        py: Python<'py>,
+        text: &str,
+        user_id: String,
+        agent_id: Option<String>,
+        metadata: Option<Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let scope = Scope { user_id, agent_id };
+        let metadata = metadata.map(to_metadata).transpose()?.unwrap_or_default();
+        let record = py.detach(|| self.inner.add(text, &scope, metadata)).map_err(to_py_err)?;
+        to_record(py, record)
+    }
+
+    #[pyo3(signature = (query, *, user_id, agent_id=None, limit=5))]
+    fn search<'py>(
+        &self,
+        py: Python<'py>,
+        query: &str,
+        user_id: String,
+        agent_id: Option<String>,
+        limit: i64,
+    ) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        let scope = Scope { user_id, agent_id };
+        let limit = to_limit(limit);
+        let found = py.detach(|| self.inner.search(query, &scope, limit)).map_err(to_py_err)?;
+        let class = model(py, &SEARCH_RESULT, "SearchResult")?;
+        found
+            .into_iter()
+            .map(|result| class.call1((to_record(py, result.record)?, result.score)))
+            .collect()
+    }
+
+    #[pyo3(signature = (id, *, user_id, agent_id=None))]
+    fn get<'py>(
+        &self,
+        py: Python<'py>,
+        id: &str,
+        user_id: String,
+        agent_id: Option<String>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let scope = Scope { user_id, agent_id };
+        let record = py.detach(|| self.inner.get(id, &scope)).map_err(to_py_err)?;
+        record.map(|record| to_record(py, record)).transpose()
+    }
+
+    #[pyo3(signature = (*, user_id, agent_id=None, limit=None))]
+    fn recent<'py>(
+        &self,
+        py: Python<'py>,
+        user_id: String,
+        agent_id: Option<String>,
+        limit: Option<i64>,
+    ) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        let scope = Scope { user_id, agent_id };
+        let limit = limit.map(to_limit);
+        let records = py.detach(|| self.inner.recent(&scope, limit)).map_err(to_py_err)?;
+        records.into_iter().map(|record| to_record(py, record)).collect()
+    }
+
+    #[pyo3(signature = (id, *, user_id, agent_id=None))]
+    fn history<'py>(
+        &self,
+        py: Python<'py>,
+        id: &str,
+        user_id: String,
+        agent_id: Option<String>,
+    ) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        let scope = Scope { user_id, agent_id };
+        let versions = py.detach(|| self.inner.history(id, &scope)).map_err(to_py_err)?;
+        versions.into_iter().map(|record| to_record(py, record)).collect()
+    }
+
+    #[pyo3(signature = (id, *, user_id, agent_id=None, text=None, metadata=None))]
+    fn update<'py>(
+        &self,
+        py: Python<'py>,
+        id: &str,
+        user_id: String,
+        agent_id: Option<String>,
+        text: Option<&str>,
+        metadata: Option<Bound<'py, PyAny>>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let scope = Scope { user_id, agent_id };
+        let metadata = metadata.map(to_metadata).transpose()?;
+        let record =
+            py.detach(|| self.inner.update(id, &scope, text, metadata)).map_err(to_py_err)?;
+        record.map(|record| to_record(py, record)).transpose()
+    }
+
+    #[pyo3(signature = (id, *, user_id, agent_id=None))]
+    fn forget(
+        &self,
+        py: Python<'_>,
+        id: &str,
+        user_id: String,
+        agent_id: Option<String>,
+    ) -> PyResult<bool> {
+        let scope = Scope { user_id, agent_id };
+        py.detach(|| self.inner.forget(id, &scope)).map_err(to_py_err)
+    }
+
+    #[pyo3(signature = (*, user_id, agent_id))]
+    fn forget_agent(&self, py: Python<'_>, user_id: &str, agent_id: &str) -> PyResult<u64> {
+        py.detach(|| self.inner.forget_agent(user_id, agent_id)).map_err(to_py_err)
+    }
+
+    #[pyo3(signature = (*, user_id))]
+    fn forget_user(&self, py: Python<'_>, user_id: &str) -> PyResult<u64> {
+        py.detach(|| self.inner.forget_user(user_id)).map_err(to_py_err)
+    }
+
+    fn close(&self, py: Python<'_>) {
+        py.detach(|| self.store.close());
+    }
+
+    fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    #[pyo3(signature = (*_exc))]
+    fn __exit__(&self, py: Python<'_>, _exc: Bound<'_, PyAny>) {
+        self.close(py);
+    }
+}
+
+fn embed(py: Python<'_>, embedder: &Py<PyAny>, text: &str) -> PyResult<Vec<f32>> {
+    // Going through an iterator also accepts numpy arrays.
+    embedder.bind(py).call1((text,))?.try_iter()?.map(|value| value?.extract()).collect()
+}
+
+/// Zero is what the core rejects, so negative limits get the same error.
+fn to_limit(limit: i64) -> usize {
+    usize::try_from(limit).unwrap_or(0)
+}
+
+fn to_metadata(metadata: Bound<'_, PyAny>) -> PyResult<Metadata> {
+    let py = metadata.py();
+    let options = PyDict::new(py);
+    options.set_item("allow_nan", false)?;
+    let dict = py.get_type::<PyDict>().call1((metadata,))?;
+    let json: String =
+        py.import("json")?.call_method("dumps", (dict,), Some(&options))?.extract()?;
+    serde_json::from_str(&json)
+        .map_err(|error| PyValueError::new_err(format!("metadata cannot be stored: {error}")))
+}
+
+static RECORD: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+static SEARCH_RESULT: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+
+fn model<'py>(
+    py: Python<'py>,
+    cell: &'static PyOnceLock<Py<PyType>>,
+    name: &str,
+) -> PyResult<&'py Bound<'py, PyType>> {
+    cell.import(py, "memorbit._models", name)
+}
+
+fn to_record(py: Python<'_>, record: core::Record) -> PyResult<Bound<'_, PyAny>> {
+    let json = serde_json::to_string(&record.metadata)
+        .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+    let fields = PyDict::new(py);
+    fields.set_item("id", record.id)?;
+    fields.set_item("text", record.text)?;
+    fields.set_item("user_id", record.user_id)?;
+    fields.set_item("agent_id", record.agent_id)?;
+    fields.set_item("created_at", record.created_at)?;
+    fields.set_item("updated_at", record.updated_at)?;
+    fields.set_item("metadata", py.import("json")?.call_method1("loads", (json,))?)?;
+    fields.set_item("embedding", record.embedding)?;
+    fields.set_item("version", record.version)?;
+    fields.set_item("valid_from", record.valid_from)?;
+    fields.set_item("valid_to", record.valid_to)?;
+    model(py, &RECORD, "Record")?.call((), Some(&fields))
+}
+
+fn to_py_err(error: Error) -> PyErr {
+    match error {
+        Error::Invalid(message) => PyValueError::new_err(message),
+        // The embedder is the caller's own function, so give back its own exception.
+        Error::Embedder(error) => match error.downcast::<PyErr>() {
+            Ok(error) => *error,
+            Err(error) => PyTypeError::new_err(error.to_string()),
+        },
+        Error::Storage(_) => StorageError::new_err(error.to_string()),
+    }
+}
+
+#[pymodule]
+fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<Memory>()?;
+    module.add_class::<PyStore>()?;
+    module.add_class::<InMemoryStore>()?;
+    module.add_class::<SQLiteStore>()?;
+    module.add_class::<PostgresStore>()?;
+    module.add("StorageError", module.py().get_type::<StorageError>())
+}

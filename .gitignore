@@ -1,0 +1,11 @@
+target/
+__pycache__/
+.venv/
+.pytest_cache/
+.mypy_cache/
+dist/
+*.so
+*.pyd
+*.db
+*.db-shm
+*.db-wal

@@ -1,0 +1,247 @@
+"""The shared contract. Every test here runs against every backend."""
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+
+import pytest
+
+from memorbit import Memory
+
+
+@pytest.fixture
+def memory(store):
+    return Memory(store)
+
+
+def embed(text):
+    """A toy embedder with two meanings: food and travel."""
+    words = text.lower().split()
+    food = sum(w in {"pizza", "eat", "dinner", "sushi"} for w in words)
+    travel = sum(w in {"flight", "paris", "trip"} for w in words)
+    return [food + 0.1, travel + 0.1]
+
+
+def texts(results):
+    return [r.record.text for r in results]
+
+
+def test_add_then_get_returns_an_equal_record(memory):
+    added = memory.add(
+        "Likes తెలుగు పాటలు 🎵",
+        user_id="u1",
+        agent_id="a1",
+        metadata={"tags": ["music"], "n": 1.5, "nested": {"ok": None}},
+    )
+    got = memory.get(added.id, user_id="u1", agent_id="a1")
+    assert got == added
+    assert got.created_at.utcoffset() == timedelta(0)
+
+
+def test_embedding_round_trips(store):
+    memory = Memory(store, embedder=lambda text: [0.1, -2.5, 3e-8])
+    added = memory.add("x", user_id="u1")
+    assert list(memory.get(added.id, user_id="u1").embedding) == list(added.embedding)
+
+
+def test_changing_a_returned_record_does_not_change_the_store(memory):
+    added = memory.add("x", user_id="u1", metadata={"k": "v"})
+    added.metadata["k"] = "changed"
+    memory.get(added.id, user_id="u1").metadata["k"] = "changed"
+    assert memory.get(added.id, user_id="u1").metadata == {"k": "v"}
+
+
+def test_recent_is_newest_first_and_limited(memory):
+    for i in range(3):
+        memory.add(f"m{i}", user_id="u1")
+    assert [r.text for r in memory.recent(user_id="u1")] == ["m2", "m1", "m0"]
+    assert [r.text for r in memory.recent(user_id="u1", limit=2)] == ["m2", "m1"]
+
+
+def test_users_never_see_or_change_each_other(memory):
+    secret = memory.add("pizza secret", user_id="u1")
+    assert memory.get(secret.id, user_id="u2") is None
+    assert memory.recent(user_id="u2") == []
+    assert memory.search("pizza", user_id="u2") == []
+    assert memory.update(secret.id, user_id="u2", text="hacked") is None
+    assert memory.forget(secret.id, user_id="u2") is False
+    assert memory.forget_user(user_id="u2") == 0
+    assert memory.get(secret.id, user_id="u1").text == "pizza secret"
+
+
+def test_agent_sees_its_own_and_shared_memories_only(memory):
+    memory.add("pizza shared", user_id="u1")
+    memory.add("pizza own", user_id="u1", agent_id="a1")
+    other = memory.add("pizza other", user_id="u1", agent_id="a2")
+
+    found = memory.search("pizza", user_id="u1", agent_id="a1")
+    assert set(texts(found)) == {"pizza shared", "pizza own"}
+    assert memory.update(other.id, user_id="u1", agent_id="a1", text="x") is None
+    assert memory.forget(other.id, user_id="u1", agent_id="a1") is False
+
+
+def test_without_an_agent_only_shared_memories_are_visible(memory):
+    memory.add("shared", user_id="u1")
+    memory.add("private", user_id="u1", agent_id="a1")
+    assert [r.text for r in memory.recent(user_id="u1")] == ["shared"]
+
+
+def test_scope_values_are_data_not_sql(memory):
+    evil = "u1' OR '1'='1"
+    memory.add("mine", user_id="u1")
+    memory.add("theirs", user_id=evil)
+    assert [r.text for r in memory.recent(user_id=evil)] == ["theirs"]
+
+
+def test_keyword_search_ranks_and_limits(memory):
+    memory.add("The dog is called Rex", user_id="u1")
+    memory.add("Allergic to peanuts", user_id="u1")
+    memory.add("Rex the dog is allergic to chicken", user_id="u1")
+    found = memory.search("Is the dog allergic?", user_id="u1")
+    assert texts(found)[0] == "Rex the dog is allergic to chicken"
+    assert len(found) == 3
+    assert [r.score for r in found] == sorted((r.score for r in found), reverse=True)
+    assert len(memory.search("dog allergic", user_id="u1", limit=1)) == 1
+
+
+def test_search_without_a_match_returns_nothing(memory):
+    memory.add("The dog is called Rex", user_id="u1")
+    assert memory.search("what is the weather", user_id="u1") == []
+    assert memory.search("   ", user_id="u1") == []
+
+
+def test_embedder_finds_meaning_without_shared_words(store):
+    memory = Memory(store, embedder=embed)
+    memory.add("flight to Paris", user_id="u1")
+    memory.add("loves sushi", user_id="u1")
+    assert texts(memory.search("dinner", user_id="u1", limit=1)) == ["loves sushi"]
+
+
+def test_memories_from_another_embedder_still_match_by_keyword(store):
+    Memory(store).add("loves sushi", user_id="u1")
+    Memory(store, embedder=lambda text: [1.0, 0.0, 0.0]).add("sushi on Friday", user_id="u1")
+    found = Memory(store, embedder=embed).search("sushi", user_id="u1")
+    assert set(texts(found)) == {"loves sushi", "sushi on Friday"}
+
+
+def test_update_replaces_only_what_is_given(memory):
+    added = memory.add("Lives in Pune", user_id="u1", metadata={"source": "chat"})
+    updated = memory.update(added.id, user_id="u1", text="Lives in Delhi")
+    assert updated.metadata == {"source": "chat"}
+    assert updated.created_at == added.created_at
+    assert updated.updated_at >= added.updated_at
+    assert memory.get(added.id, user_id="u1") == updated
+    assert memory.search("Pune", user_id="u1") == []
+    assert texts(memory.search("Delhi", user_id="u1")) == ["Lives in Delhi"]
+
+    updated = memory.update(added.id, user_id="u1", metadata={})
+    assert (updated.text, updated.metadata) == ("Lives in Delhi", {})
+
+
+def test_update_refreshes_the_embedding(store):
+    memory = Memory(store, embedder=embed)
+    added = memory.add("pizza", user_id="u1")
+    memory.add("eat", user_id="u1")
+    updated = memory.update(added.id, user_id="u1", text="trip")
+    assert list(updated.embedding) != list(added.embedding)
+    # Without an embedder, the old vector would describe the wrong text.
+    assert Memory(store).update(added.id, user_id="u1", text="sushi").embedding is None
+
+
+def test_update_keeps_the_old_text_as_history(memory):
+    added = memory.add("works at Acme", user_id="u1", metadata={"v": 1})
+    updated = memory.update(added.id, user_id="u1", text="works at Globex", metadata={"v": 2})
+    assert (updated.id, updated.version, updated.valid_to) == (added.id, 2, None)
+
+    current, old = memory.history(added.id, user_id="u1")
+    assert current == updated == memory.get(added.id, user_id="u1")
+    assert (old.text, old.version, old.metadata) == ("works at Acme", 1, {"v": 1})
+    assert old.valid_from == added.valid_from == added.created_at
+    assert old.valid_to == current.valid_from
+
+    # Only history shows what is no longer true.
+    assert memory.search("Acme", user_id="u1") == []
+    assert [r.text for r in memory.recent(user_id="u1")] == ["works at Globex"]
+
+
+def test_history_grows_only_when_the_text_changes(memory):
+    added = memory.add("one", user_id="u1")
+    memory.update(added.id, user_id="u1", metadata={"k": "v"})
+    memory.update(added.id, user_id="u1", text="one")
+    assert [r.version for r in memory.history(added.id, user_id="u1")] == [1]
+    memory.update(added.id, user_id="u1", text="two")
+    memory.update(added.id, user_id="u1", text="three")
+    history = memory.history(added.id, user_id="u1")
+    assert [(r.version, r.text) for r in history] == [(3, "three"), (2, "two"), (1, "one")]
+
+
+def test_history_is_scoped(memory):
+    added = memory.add("one", user_id="u1", agent_id="a1")
+    memory.update(added.id, user_id="u1", agent_id="a1", text="two")
+    assert len(memory.history(added.id, user_id="u1", agent_id="a1")) == 2
+    assert memory.history(added.id, user_id="u1", agent_id="a2") == []
+    assert memory.history(added.id, user_id="u1") == []
+    assert memory.history(added.id, user_id="u2", agent_id="a1") == []
+
+
+def test_concurrent_updates_lose_no_version(memory):
+    added = memory.add("start", user_id="u1")
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda i: memory.update(added.id, user_id="u1", text=f"t{i}"), range(40)))
+    history = memory.history(added.id, user_id="u1")
+    assert [r.version for r in history] == list(range(41, 0, -1))
+    assert {r.text for r in history} == {"start", *(f"t{i}" for i in range(40))}
+    assert all(new.valid_from == old.valid_to for new, old in zip(history, history[1:]))
+
+
+def test_forget(memory):
+    added = memory.add("x", user_id="u1")
+    assert memory.forget(added.id, user_id="u1") is True
+    assert memory.get(added.id, user_id="u1") is None
+    assert memory.forget(added.id, user_id="u1") is False
+    assert memory.update(added.id, user_id="u1", text="back") is None
+
+
+def test_forget_agent_keeps_everything_else(memory):
+    memory.add("shared", user_id="u1")
+    memory.add("a1", user_id="u1", agent_id="a1")
+    memory.add("a2", user_id="u1", agent_id="a2")
+    assert memory.forget_agent(user_id="u1", agent_id="a1") == 1
+    assert {r.text for r in memory.recent(user_id="u1", agent_id="a2")} == {"shared", "a2"}
+    # A missing agent must not turn into "every agent".
+    with pytest.raises(TypeError):
+        memory.forget_agent(user_id="u1", agent_id=None)
+    assert len(memory.recent(user_id="u1", agent_id="a2")) == 2
+
+
+def test_forget_user_covers_every_agent(memory):
+    memory.add("shared", user_id="u1")
+    memory.add("a1", user_id="u1", agent_id="a1")
+    memory.add("other user", user_id="u2")
+    assert memory.forget_user(user_id="u1") == 2
+    assert memory.recent(user_id="u1", agent_id="a1") == []
+    assert len(memory.recent(user_id="u2")) == 1
+
+
+@pytest.mark.parametrize("bad", ["", "  ", "a\0b", "\ud800"])
+def test_bad_strings_are_rejected(memory, bad):
+    with pytest.raises(ValueError):
+        memory.add(bad, user_id="u1")
+    with pytest.raises(ValueError):
+        memory.add("x", user_id=bad)
+    with pytest.raises(ValueError):
+        memory.add("x", user_id="u1", agent_id=bad)
+
+
+def test_unusual_metadata_behaves_the_same_everywhere(memory):
+    added = memory.add("x", user_id="u1", metadata={"nul": "a\0b", "pair": (1, 2), "big": 2**70})
+    assert memory.get(added.id, user_id="u1").metadata == {"nul": "a\0b", "pair": [1, 2], "big": 2**70}
+    with pytest.raises(ValueError):
+        memory.add("x", user_id="u1", metadata={"n": float("nan")})
+    with pytest.raises(TypeError):
+        memory.add("x", user_id="u1", metadata={"o": object()})
+
+
+def test_threads_can_share_one_memory(memory):
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda i: memory.add(f"m{i}", user_id=f"u{i % 4}"), range(80)))
+    assert [len(memory.recent(user_id=f"u{i}")) for i in range(4)] == [20] * 4

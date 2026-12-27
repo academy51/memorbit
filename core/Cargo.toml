@@ -1,0 +1,30 @@
+[package]
+name = "memorbit"
+version = "0.0.1"
+edition = "2024"
+description = "Pluggable long-term memory for AI agents and chat agents"
+readme = "../README.md"
+license = "MIT"
+publish = false
+
+[features]
+default = ["sqlite", "postgres"]
+sqlite = ["dep:rusqlite"]
+postgres = ["dep:postgres", "dep:r2d2_postgres", "dep:native-tls", "dep:postgres-native-tls"]
+
+[dev-dependencies]
+postgres = "0.19"
+tempfile = "3"
+
+[dependencies]
+chrono = "0.4"
+# preserve_order and arbitrary_precision return metadata exactly as it was given.
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+thiserror = "2"
+unicode-normalization = "0.1"
+uuid = { version = "1", features = ["v4"] }
+rusqlite = { version = "0.44", features = ["bundled"], optional = true }
+postgres = { version = "0.19", features = ["with-chrono-0_4"], optional = true }
+r2d2_postgres = { version = "0.18", optional = true }
+native-tls = { version = "0.2", optional = true }
+postgres-native-tls = { version = "0.5", optional = true }
