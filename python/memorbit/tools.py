@@ -7,7 +7,7 @@ hints and docstring, so the methods of MemoryTools can be passed as they are.
 from __future__ import annotations
 
 from ._core import Memory
-from ._models import SearchResult
+from ._models import Record
 
 
 class MemoryTools:
@@ -52,6 +52,11 @@ class MemoryTools:
         """
         return _as_list(self._search(query, 10)) or "Nothing found."
 
+    def list_memories(self) -> str:
+        """List the 50 newest facts remembered about the user, when they ask what you know."""
+        newest = self._memory.recent(limit=50, user_id=self._user_id, agent_id=self._agent_id)
+        return _as_list(newest) or "Nothing found."
+
     def forget_memory(self, memory_id: str) -> str:
         """Permanently delete one remembered fact, when the user asks for that.
 
@@ -87,14 +92,15 @@ class MemoryTools:
         )
         return f"Saved as [{record.id}]."
 
-    def _search(self, query: str, limit: int) -> list[SearchResult]:
-        return self._memory.search(
+    def _search(self, query: str, limit: int) -> list[Record]:
+        found = self._memory.search(
             query, limit=limit, user_id=self._user_id, agent_id=self._agent_id
         )
+        return [result.record for result in found]
 
 
-def _as_list(found: list[SearchResult]) -> str:
-    return "\n".join(f"- [{result.record.id}] {result.record.text}" for result in found)
+def _as_list(records: list[Record]) -> str:
+    return "\n".join(f"- [{record.id}] {record.text}" for record in records)
 
 
 def _unknown(memory_id: str) -> str:

@@ -27,7 +27,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-      - run: pip install mypy typing_extensions langchain langgraph a2a-sdk
+      - run: pip install mypy typing_extensions langchain langgraph a2a-sdk mcp
       - run: mypy --strict python/memorbit
 
   # SQLite and in-memory storage on every system.
@@ -50,7 +50,7 @@ jobs:
       - run: cargo test --locked -p memorbit
       - run: >-
           pip install pytest "psycopg[binary]" "pymysql[rsa]" redis pymongo
-          "a2a-sdk[http-server]" ".[langchain,langgraph,a2a]"
+          "a2a-sdk[http-server]" ".[langchain,langgraph,a2a,mcp]"
       - run: python -m pytest -rs
 
   # Linux also runs the database servers, so every kind of storage is tested.
@@ -116,5 +116,5 @@ jobs:
       - run: cargo test --locked -p memorbit
       - run: >-
           pip install pytest "psycopg[binary]" "pymysql[rsa]" redis pymongo
-          "a2a-sdk[http-server]" ".[langchain,langgraph,a2a]"
+          "a2a-sdk[http-server]" ".[langchain,langgraph,a2a,mcp]"
       - run: python -m pytest -rs

@@ -191,6 +191,80 @@ Microsoft Agent Framework all turned these into tools correctly in December 2026
 Some want them wrapped first, such as `function_tool(mine.save_memory)`.
 <!-- --8<-- [end:frameworks] -->
 
+## Use it with coding agents
+
+`memorbit-mcp` gives Claude Code, Cursor and other tools that support
+[MCP](https://modelcontextprotocol.io) a memory that lasts between sessions. It
+runs on your machine and keeps everything in `~/.memorbit/memory.db`. Install it
+as a command with [uv](https://docs.astral.sh/uv/):
+
+```sh
+uv tool install "memorbit[mcp]"
+```
+
+Until the first release is on PyPI, this builds it from the code instead, which
+needs [Rust](https://rustup.rs):
+
+```sh
+uv tool install "memorbit[mcp] @ git+https://github.com/academy51/memorbit"
+```
+
+Then add it to the tools you use. They all share one memory.
+
+**Claude Code**
+
+```sh
+claude mcp add --scope user memorbit -- memorbit-mcp
+```
+
+**Codex**
+
+```sh
+codex mcp add memorbit -- memorbit-mcp
+```
+
+**VS Code**
+
+```sh
+code --add-mcp '{"name":"memorbit","type":"stdio","command":"memorbit-mcp"}'
+```
+
+**Cursor**: put this in `~/.cursor/mcp.json`. Most other tools take the same JSON.
+
+```json
+{
+  "mcpServers": {
+    "memorbit": { "type": "stdio", "command": "memorbit-mcp" }
+  }
+}
+```
+
+If a tool can't find `memorbit-mcp`, give it the full path, which
+`which memorbit-mcp` prints (`where` on Windows).
+
+To try it, say "Remember that I prefer small commits", start a new session and ask
+"What do you remember about me?". Agents decide for themselves when to use the
+memory. If yours rarely does, add a line to its `AGENTS.md` or `CLAUDE.md`, such as
+"Search memorbit before each task, and save lasting decisions to it."
+
+The agent can search, list, save and permanently delete memories. What it finds
+goes to the model you use, like the rest of your conversation.
+
+| Setting | Or variable | Meaning |
+| --- | --- | --- |
+| `--store` | `MEMORBIT_STORE` | another SQLite file, or a database URL from [Storage](#storage) |
+| `--user` | `MEMORBIT_USER` | whose memories to use. Required with a database URL. The model can't change it |
+| `--agent` | `MEMORBIT_AGENT` | keep new memories to one project or agent. It still reads the shared ones |
+
+Put a database URL that holds a password in the variable, because other programs
+can see a command's arguments. Anyone who can change these settings can choose any
+user, so don't share one database between people who may not see each other's
+memories.
+
+Search here matches words, not meaning. To add an embedder, start the server from
+your own script: `create_server(memory, user_id="sam").run()`, with `create_server`
+from `memorbit.mcp`.
+
 ## Search by meaning
 
 <!-- --8<-- [start:meaning] -->
@@ -355,7 +429,7 @@ let found = memory.search("Any peanuts in this?", &sam, 5)?;
 ```sh
 python -m venv .venv && . .venv/bin/activate
 pip install maturin pytest 'psycopg[binary]' 'pymysql[rsa]' redis pymongo
-pip install langchain langgraph 'a2a-sdk[http-server]'  # for the framework tests
+pip install langchain langgraph 'a2a-sdk[http-server]' mcp  # for the agent tests
 maturin develop && pytest   # every backend, from Python
 cargo test -p memorbit     # every backend, from Rust
 ```

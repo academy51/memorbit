@@ -49,6 +49,17 @@ def test_one_user_cannot_reach_another(memory):
     assert memory.get(record.id, user_id="ann") == record
 
 
+def test_the_newest_memories_can_be_listed(memory):
+    tools = MemoryTools(memory, user_id="sam")
+    assert tools.list_memories() == "Nothing found."
+    memory.add("Secret plan", user_id="ann")
+    for number in range(51):
+        tools.save_memory(f"Fact {number}")
+    lines = tools.list_memories().splitlines()
+    assert len(lines) == 50
+    assert lines[0].endswith("] Fact 50") and lines[-1].endswith("] Fact 1")
+
+
 def test_the_original_message_is_passed_on(memory):
     MemoryTools(memory, user_id="sam").save("Allergic to nuts", source="Nuts nearly killed me")
     assert memory.recent(user_id="sam")[0].source == "Nuts nearly killed me"
