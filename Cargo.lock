@@ -482,6 +482,7 @@ dependencies = [
 name = "memorbit-python"
 version = "0.0.1"
 dependencies = [
+ "chrono",
  "memorbit",
  "pyo3",
  "serde_json",

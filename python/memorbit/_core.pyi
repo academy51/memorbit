@@ -4,13 +4,22 @@ from typing import Any
 
 from typing_extensions import Self
 
-from ._models import Record, SearchResult
+from ._custom import CustomStore
+from ._models import Record, Revision, SearchResult
+
+class Changes:
+    """What an update changes. Pass it to Record.revise."""
+
+def rank_records(
+    records: Iterable[Record], query: str, embedding: list[float] | None, limit: int
+) -> list[SearchResult]: ...
+def revise(record: Record, changes: Changes) -> Revision: ...
 
 class StorageError(Exception):
     """The database failed."""
 
 class Store:
-    """A built-in storage backend. Create one of its subclasses."""
+    """A built-in storage backend. To write your own, subclass CustomStore."""
 
     def close(self) -> None: ...
 
@@ -53,7 +62,7 @@ class Memory:
 
     def __new__(
         cls,
-        store: Store | None = None,
+        store: Store | CustomStore | None = None,
         *,
         embedder: Callable[[str], Iterable[float]] | None = None,
         embedding_model: str | None = None,

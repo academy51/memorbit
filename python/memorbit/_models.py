@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from ._core import Changes
 
 
 @dataclass(frozen=True)
@@ -29,8 +32,42 @@ class Record:
     valid_from: datetime
     valid_to: datetime | None
 
+    def revise(self, changes: Changes) -> Revision:
+        """Work out what an update should store. For use in a CustomStore."""
+        from ._core import revise
+
+        return revise(self, changes)
+
 
 @dataclass(frozen=True)
 class SearchResult:
     record: Record
     score: float
+
+
+@dataclass(frozen=True)
+class Scope:
+    """Whose memories an operation may touch.
+
+    With an agent_id, that is the agent's own memories and the user's shared
+    ones. Without it, only the shared ones.
+    """
+
+    user_id: str
+    agent_id: str | None
+
+
+@dataclass(frozen=True)
+class Revision:
+    """The new current record, and the version to keep if the text changed."""
+
+    current: Record
+    replaced: Record | None
+
+
+@dataclass(frozen=True)
+class EmbeddingModel:
+    """What made the embeddings in a store."""
+
+    name: str | None
+    dimensions: int

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from memorbit import Memory, PostgresStore, SQLiteStore, StorageError
+from memorbit import Memory, PostgresStore, SearchResult, SQLiteStore, StorageError
 
 ROOT = Path(__file__).parent.parent
 
@@ -125,3 +125,47 @@ def test_postgres_forgetting_leaves_no_old_versions_behind(postgres_url):
             memory.forget_user(user_id="u1")
     with psycopg.connect(postgres_url) as db:
         assert db.execute(COUNT_ROWS).fetchone() == (1, 1)
+
+
+def test_errors_from_a_python_store_reach_the_caller():
+    class Broken(example_store()):
+        def insert(self, record):
+            raise ConnectionError("database is down")
+
+        def recent(self, scope, limit):
+            return ["not a record"]
+
+    memory = Memory(Broken())
+    with pytest.raises(ConnectionError, match="database is down"):
+        memory.add("x", user_id="u1")
+    with pytest.raises(AttributeError):
+        memory.recent(user_id="u1")
+
+
+def test_a_python_store_can_search_with_its_own_index_and_is_closed_once():
+    class Own(example_store()):
+        closed = 0
+
+        def search(self, scope, query, embedding, limit):
+            assert (query, embedding, limit) == ("anything", None, 3)
+            return [SearchResult(self.recent(scope, 1)[0], 0.5)]
+
+        def close(self):
+            self.closed += 1
+
+    store = Own()
+    with Memory(store) as memory:
+        memory.add("only", user_id="u1")
+        (found,) = memory.search("anything", user_id="u1", limit=3)
+        assert (found.record.text, found.score) == ("only", 0.5)
+        memory.close()
+    assert store.closed == 1
+
+
+def test_other_objects_are_not_stores():
+    with pytest.raises(TypeError, match="not dict"):
+        Memory({})
+
+
+def example_store():
+    return runpy.run_path(str(ROOT / "examples" / "custom_store.py"))["DictStore"]

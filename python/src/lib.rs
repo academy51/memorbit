@@ -7,9 +7,14 @@ use ::memorbit as core;
 use core::stores::{PostgresOptions, SqliteStore};
 use core::{BoxError, Changes, EmbeddingModel, Error, Metadata, Scope, Store};
 use pyo3::exceptions::{PyException, PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyType};
+
+mod custom;
+
+use custom::PythonStore;
 
 pyo3::create_exception!(memorbit, StorageError, PyException, "The database failed.");
 
@@ -141,6 +146,8 @@ impl PostgresStore {
 struct Memory {
     inner: core::Memory,
     store: Handle,
+    /// Set for a store written in Python, which has its own close method.
+    custom: Option<Py<PyAny>>,
 }
 
 #[pymethods]
@@ -149,15 +156,23 @@ impl Memory {
     #[new]
     #[pyo3(signature = (store=None, *, embedder=None, embedding_model=None, keep_sources=false))]
     fn new(
-        store: Option<PyRef<'_, PyStore>>,
+        store: Option<Bound<'_, PyAny>>,
         embedder: Option<Py<PyAny>>,
         embedding_model: Option<String>,
         keep_sources: bool,
-    ) -> Self {
-        let store = store.map_or_else(
-            || Handle::new(core::stores::InMemoryStore::default()),
-            |store| store.0.clone(),
-        );
+    ) -> PyResult<Self> {
+        let mut custom = None;
+        let store = match store {
+            None => Handle::new(core::stores::InMemoryStore::default()),
+            Some(store) => match store.cast::<PyStore>() {
+                Ok(native) => native.get().0.clone(),
+                Err(_) => {
+                    let store = PythonStore::new(&store)?;
+                    custom = Some(store.object());
+                    Handle::new(store)
+                }
+            },
+        };
         let mut inner = core::Memory::new(Arc::new(store.clone())).keep_sources(keep_sources);
         if let Some(name) = embedding_model {
             inner = inner.with_embedding_model(name);
@@ -167,7 +182,7 @@ impl Memory {
                 Python::attach(|py| embed(py, &embedder, text)).map_err(BoxError::from)
             }));
         }
-        Self { inner, store }
+        Ok(Self { inner, store, custom })
     }
 
     #[pyo3(signature = (text, *, user_id, agent_id=None, metadata=None, source=None))]
@@ -287,8 +302,13 @@ impl Memory {
         py.detach(|| self.inner.forget_user(user_id)).map_err(to_py_err)
     }
 
-    fn close(&self, py: Python<'_>) {
+    fn close(&self, py: Python<'_>) -> PyResult<()> {
+        let was_open = self.store.open().is_ok();
         py.detach(|| self.store.close());
+        if let Some(custom) = self.custom.as_ref().filter(|_| was_open) {
+            custom.call_method0(py, intern!(py, "close"))?;
+        }
+        Ok(())
     }
 
     fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
@@ -296,8 +316,8 @@ impl Memory {
     }
 
     #[pyo3(signature = (*_exc))]
-    fn __exit__(&self, py: Python<'_>, _exc: Bound<'_, PyAny>) {
-        self.close(py);
+    fn __exit__(&self, py: Python<'_>, _exc: Bound<'_, PyAny>) -> PyResult<()> {
+        self.close(py)
     }
 }
 
@@ -360,7 +380,11 @@ fn to_py_err(error: Error) -> PyErr {
             Ok(error) => *error,
             Err(error) => PyTypeError::new_err(error.to_string()),
         },
-        Error::Storage(_) => StorageError::new_err(error.to_string()),
+        // So does a store written in Python.
+        Error::Storage(error) => match error.downcast::<PyErr>() {
+            Ok(error) => *error,
+            Err(error) => StorageError::new_err(Error::Storage(error).to_string()),
+        },
     }
 }
 
@@ -371,5 +395,8 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<InMemoryStore>()?;
     module.add_class::<SQLiteStore>()?;
     module.add_class::<PostgresStore>()?;
+    module.add_class::<custom::PyChanges>()?;
+    module.add_function(wrap_pyfunction!(custom::rank_records, module)?)?;
+    module.add_function(wrap_pyfunction!(custom::revise, module)?)?;
     module.add("StorageError", module.py().get_type::<StorageError>())
 }

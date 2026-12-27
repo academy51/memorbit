@@ -1,5 +1,7 @@
 import os
+import runpy
 import uuid
+from pathlib import Path
 
 import pytest
 
@@ -23,13 +25,16 @@ def postgres_url():
         admin.execute(f"DROP SCHEMA {schema} CASCADE")
 
 
-@pytest.fixture(params=["in_memory", "sqlite", "postgres"])
+@pytest.fixture(params=["in_memory", "sqlite", "postgres", "python"])
 def store(request, tmp_path):
     """Every test that uses this runs once per backend. Add new backends here."""
     if request.param == "in_memory":
         store = InMemoryStore()
     elif request.param == "sqlite":
         store = SQLiteStore(tmp_path / "memory.db")
+    elif request.param == "python":
+        example = Path(__file__).parent.parent / "examples" / "custom_store.py"
+        store = runpy.run_path(str(example))["DictStore"]()
     else:
         store = PostgresStore(request.getfixturevalue("postgres_url"))
     yield store

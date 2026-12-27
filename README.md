@@ -142,12 +142,18 @@ Connect dialog to `PostgresStore`.
 This was tested on plain Postgres 16 with an `anon` role added, and not yet on a
 real Supabase project or through a pooler.
 
-**Your own database:** implement the `Store` trait in Rust
-([core/src/store.rs](https://github.com/academy51/memorbit/blob/main/core/src/store.rs)). It has eight methods: `insert`, `get`,
-`recent`, `history`, `update`, `delete`, `delete_all` and `register_embedding`. Search works without extra code;
-override `search` to use a native index. Add your backend to
-[core/tests/all_backends.rs](https://github.com/academy51/memorbit/blob/main/core/tests/all_backends.rs) to check it. Backends
-written in Python are not supported yet.
+### Your own database
+
+**In Python**, subclass `CustomStore`, implement its eight methods and pass it to
+`Memory`. [examples/custom_store.py](https://github.com/academy51/memorbit/blob/main/examples/custom_store.py) is a complete one
+to start from. Search works without extra code; override `search` to use an index
+in your database. To check yours, add it to [tests/conftest.py](https://github.com/academy51/memorbit/blob/main/tests/conftest.py)
+and every shared test will run against it.
+
+**In Rust**, implement the `Store` trait ([core/src/store.rs](https://github.com/academy51/memorbit/blob/main/core/src/store.rs)),
+which has the same methods, and add yours to
+[core/tests/all_backends.rs](https://github.com/academy51/memorbit/blob/main/core/tests/all_backends.rs). Rust is faster when a
+search reads many memories, because each one doesn't have to pass through Python.
 
 ## Use it from Rust
 

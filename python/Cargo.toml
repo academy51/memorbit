@@ -13,6 +13,7 @@ crate-type = ["cdylib"]
 vendored-openssl = ["memorbit/vendored-openssl"]
 
 [dependencies]
+chrono = "0.4"
 memorbit = { path = "../core" }
 pyo3 = { version = "0.30", features = ["abi3-py310", "chrono"] }
 serde_json = "1"

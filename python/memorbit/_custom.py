@@ -1,0 +1,69 @@
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+
+from ._core import Changes, rank_records
+from ._models import EmbeddingModel, Record, Scope, SearchResult
+
+
+class CustomStore(ABC):
+    """Subclass this to keep memories in a database that memorbit does not support.
+
+    Every method that takes a scope must enforce it inside the database query:
+    the user_id must match, and the agent_id must be null or match. A record
+    outside the scope is treated like one that does not exist. Only history
+    returns replaced versions; everything else sees current ones.
+
+    Memory may call these methods from any thread.
+    """
+
+    @abstractmethod
+    def insert(self, record: Record) -> None: ...
+
+    @abstractmethod
+    def get(self, id: str, scope: Scope) -> Record | None: ...
+
+    @abstractmethod
+    def recent(self, scope: Scope, limit: int | None) -> list[Record]:
+        """Return the records in scope, newest created_at first."""
+
+    @abstractmethod
+    def history(self, id: str, scope: Scope) -> list[Record]:
+        """Return every version of one record, newest first, or an empty list."""
+
+    @abstractmethod
+    def update(self, id: str, scope: Scope, changes: Changes) -> Record | None:
+        """Change one record and return it, or None if it is not in scope.
+
+        In one transaction: read and lock the current record, call
+        record.revise(changes), save revision.current in its place, and add
+        revision.replaced to the history if it is not None.
+        """
+
+    @abstractmethod
+    def delete(self, id: str, scope: Scope) -> bool:
+        """Delete a record with all its versions. Return whether it was in scope."""
+
+    @abstractmethod
+    def delete_all(self, user_id: str, agent_id: str | None) -> int:
+        """Delete all of a user's records, or only those owned by one agent.
+
+        Delete their versions too. Return the number of records, not versions.
+        """
+
+    @abstractmethod
+    def register_embedding(self, model: EmbeddingModel) -> EmbeddingModel:
+        """Save the embedding model if there is none yet, and return the saved one."""
+
+    def search(
+        self, scope: Scope, query: str, embedding: list[float] | None, limit: int
+    ) -> list[SearchResult]:
+        """Return the best matches, highest score first.
+
+        This default reads the whole scope and ranks it as the built-in stores
+        do. Override it to use an index in your database.
+        """
+        return rank_records(self.recent(scope, None), query, embedding, limit)
+
+    def close(self) -> None:
+        """Release connections. Memory.close() calls this once."""
