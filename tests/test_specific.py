@@ -13,6 +13,7 @@ from conftest import mysql_connect
 
 from memorbit import (
     Memory,
+    MongoDBStore,
     MySQLStore,
     PostgresStore,
     RedisStore,
@@ -321,3 +322,53 @@ def test_redis_connection_failures_say_why(redis_keys, tmp_path):
         RedisStore("redis://localhost", ssl_root_cert=tmp_path / "ca.pem")
     with pytest.raises(StorageError, match="refused"):
         RedisStore("redis://127.0.0.1:1")
+
+
+def test_mongodb_survives_reopening(mongodb_url):
+    with Memory(MongoDBStore(mongodb_url)) as memory:
+        memory.add("persisted", user_id="u1")
+    with Memory(MongoDBStore(mongodb_url, create_index=False)) as memory:
+        assert [r.text for r in memory.recent(user_id="u1")] == ["persisted"]
+
+
+def test_mongodb_forgetting_leaves_no_old_versions_behind(mongodb_url):
+    import pymongo
+
+    with Memory(MongoDBStore(mongodb_url)) as memory:
+        forget_everything(memory)
+        forget_during_updates(memory)
+    with pymongo.MongoClient(mongodb_url) as client:
+        (kept,) = client.get_default_database().memorbit_records.find()
+        assert (kept["user_id"], len(kept["history"])) == ("u2", 1)
+
+
+def test_mongodb_keeps_metadata_changed_during_a_text_update(mongodb_url):
+    with Memory(MongoDBStore(mongodb_url)) as memory, ThreadPoolExecutor(8) as pool:
+        for _ in range(10):
+            added = memory.add("start", user_id="u1")
+            work = [
+                pool.submit(memory.update, added.id, user_id="u1", text=f"t{i}") for i in range(8)
+            ]
+            work.append(pool.submit(memory.update, added.id, user_id="u1", metadata={"k": "v"}))
+            for done in work:
+                done.result()
+            assert memory.get(added.id, user_id="u1").metadata == {"k": "v"}
+
+
+def test_mongodb_reports_a_history_that_no_longer_fits(mongodb_url):
+    with Memory(MongoDBStore(mongodb_url)) as memory:
+        added = memory.add("a" * 7_000_000, user_id="u1")
+        memory.update(added.id, user_id="u1", text="b" * 7_000_000)
+        with pytest.raises(StorageError):
+            memory.update(added.id, user_id="u1", text="c" * 7_000_000)
+        assert memory.get(added.id, user_id="u1").text == "b" * 7_000_000
+        assert len(memory.history(added.id, user_id="u1")) == 2
+
+
+def test_mongodb_connection_failures_say_why(mongodb_url):
+    with pytest.raises(ValueError, match="must name a database"):
+        MongoDBStore("mongodb://localhost")
+    with pytest.raises(ValueError, match="max_connections"):
+        MongoDBStore(mongodb_url, max_connections=0)
+    with pytest.raises(StorageError, match="refused"):
+        MongoDBStore("mongodb://127.0.0.1:1/x?serverSelectionTimeoutMS=200")

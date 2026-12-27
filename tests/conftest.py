@@ -7,7 +7,7 @@ from urllib.parse import unquote, urlsplit
 
 import pytest
 
-from memorbit import InMemoryStore, MySQLStore, PostgresStore, RedisStore, SQLiteStore
+from memorbit import InMemoryStore, MongoDBStore, MySQLStore, PostgresStore, RedisStore, SQLiteStore
 
 POSTGRES_URL = os.environ.get("MEMORBIT_TEST_POSTGRES")
 
@@ -76,7 +76,20 @@ def redis_keys():
             client.delete(key)
 
 
-@pytest.fixture(params=["in_memory", "sqlite", "postgres", "mysql", "mariadb", "redis", "python"])
+@pytest.fixture
+def mongodb_url():
+    url = os.environ.get("MEMORBIT_TEST_MONGODB")
+    if not url:
+        pytest.skip("set MEMORBIT_TEST_MONGODB to a connection URL to run this")
+    import pymongo
+
+    database = f"memorbit_test_{uuid.uuid4().hex}"
+    with pymongo.MongoClient(url) as client:
+        yield urlsplit(url)._replace(path=f"/{database}").geturl()
+        client.drop_database(database)
+
+
+@pytest.fixture(params=["in_memory", "sqlite", "postgres", "mysql", "mariadb", "redis", "mongodb", "python"])
 def store(request, tmp_path):
     """Every test that uses this runs once per backend. Add new backends here."""
     if request.param == "in_memory":
@@ -91,6 +104,8 @@ def store(request, tmp_path):
     elif request.param == "redis":
         url, _, prefix = request.getfixturevalue("redis_keys")
         store = RedisStore(url, key_prefix=prefix)
+    elif request.param == "mongodb":
+        store = MongoDBStore(request.getfixturevalue("mongodb_url"))
     else:
         with mysql_database(request.param) as url:
             store = MySQLStore(url)

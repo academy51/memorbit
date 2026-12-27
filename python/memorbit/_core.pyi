@@ -88,6 +88,19 @@ class RedisStore(Store):
         ssl_root_cert: str | PathLike[str] | None = None,
     ) -> Self: ...
 
+class MongoDBStore(Store):
+    """Keeps memories in MongoDB, including MongoDB Atlas.
+
+    The url looks like mongodb://user:password@host:27017/database, or
+    mongodb+srv:// for Atlas. It must name the database. One memory with all its
+    old versions can take up to 16 MB. Pass create_index=False if the index
+    exists and the user may not create one.
+    """
+
+    def __new__(
+        cls, url: str, *, max_connections: int = 10, create_index: bool = True
+    ) -> Self: ...
+
 class Memory:
     """Long-term memory for agents, scoped by user and, optionally, by agent.
 

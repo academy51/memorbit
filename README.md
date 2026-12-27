@@ -1,8 +1,8 @@
 # memorbit
 
 Long-term memory for AI agents and chat agents. A Rust core with Python
-bindings. Start in memory, then move to SQLite, Postgres, MySQL or Redis by
-changing one line.
+bindings. Start in memory, then move to SQLite, Postgres, MySQL, Redis or MongoDB
+by changing one line.
 
 > Early version. The API and the database tables may change between releases, and
 > there is no automatic upgrade yet, so do not keep your only copy of important
@@ -130,6 +130,7 @@ versions keep their own message, and forgetting a memory deletes it.
 | Postgres | `PostgresStore("postgresql://...")` | servers and several processes |
 | MySQL, MariaDB | `MySQLStore("mysql://user:password@host:3306/database")` | servers and several processes |
 | Redis, Valkey | `RedisStore("redis://:password@host:6379/0")` | servers that already run Redis |
+| MongoDB | `MongoDBStore("mongodb://user:password@host:27017/database")` | servers and several processes |
 
 **Supabase** is Postgres, so pass the connection string from your project's
 Connect dialog to `PostgresStore`.
@@ -176,6 +177,17 @@ Use a `rediss://` URL to encrypt the connection and check the server, and
 server its own `key_prefix`. On a cluster, each store stays on one node. This was
 tested on Redis 7.0 and Valkey 7.2, and not yet on a hosted service.
 
+**MongoDB** needs no replica set.
+
+- The URL must name a database. For Atlas, add the name to the `mongodb+srv://`
+  URL it gives you.
+- A memory and all its old versions are one document, which MongoDB limits to
+  16 MB. An update that would pass the limit raises an error and changes nothing.
+- Encryption is set in the URL, for example `?tls=true&tlsCAFile=ca.pem`.
+
+This was tested on a single MongoDB 9.0 server, and not yet on Atlas or a
+replica set.
+
 ### Your own database
 
 **In Python**, subclass `CustomStore`, implement its eight methods and pass it to
@@ -221,7 +233,7 @@ let found = memory.search("Any peanuts in this?", &sam, 5)?;
 
 ```sh
 python -m venv .venv && . .venv/bin/activate
-pip install maturin pytest 'psycopg[binary]' 'pymysql[rsa]' redis
+pip install maturin pytest 'psycopg[binary]' 'pymysql[rsa]' redis pymongo
 maturin develop && pytest   # every backend, from Python
 cargo test -p memorbit     # every backend, from Rust
 ```
@@ -234,6 +246,7 @@ export MEMORBIT_TEST_POSTGRES=postgresql://user:password@localhost/dbname
 export MEMORBIT_TEST_MYSQL=mysql://user:password@127.0.0.1:3306/mysql
 export MEMORBIT_TEST_MARIADB=mysql://user:password@127.0.0.1:3307/mysql
 export MEMORBIT_TEST_REDIS=redis://127.0.0.1:6379/0
+export MEMORBIT_TEST_MONGODB=mongodb://127.0.0.1:27017/test
 ```
 
 ## Releasing

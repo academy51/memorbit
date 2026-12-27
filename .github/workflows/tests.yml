@@ -48,7 +48,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: cargo test --locked -p memorbit
-      - run: pip install pytest "psycopg[binary]" "pymysql[rsa]" redis .
+      - run: pip install pytest "psycopg[binary]" "pymysql[rsa]" redis pymongo .
       - run: python -m pytest -rs
 
   # Linux also runs the database servers, so every kind of storage is tested.
@@ -89,11 +89,18 @@ jobs:
         options: >-
           --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s
           --health-retries 10
+      mongodb:
+        image: mongo:8
+        ports: ["27017:27017"]
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ping: 1})'" --health-interval 5s
+          --health-timeout 5s --health-retries 20
     env:
       MEMORBIT_TEST_POSTGRES: postgresql://postgres:postgres@localhost:5432/postgres
       MEMORBIT_TEST_MYSQL: mysql://root:mysql@127.0.0.1:3306/mysql
       MEMORBIT_TEST_MARIADB: mysql://root:mariadb@127.0.0.1:3307/mysql
       MEMORBIT_TEST_REDIS: redis://127.0.0.1:6379/0
+      MEMORBIT_TEST_MONGODB: mongodb://127.0.0.1:27017/test
     steps:
       - uses: actions/checkout@v7
         with:
@@ -105,5 +112,5 @@ jobs:
       # Supabase has these roles for visitors and signed-in users.
       - run: psql "$MEMORBIT_TEST_POSTGRES" -c "CREATE ROLE anon NOLOGIN" -c "CREATE ROLE authenticated NOLOGIN"
       - run: cargo test --locked -p memorbit
-      - run: pip install pytest "psycopg[binary]" "pymysql[rsa]" redis .
+      - run: pip install pytest "psycopg[binary]" "pymysql[rsa]" redis pymongo .
       - run: python -m pytest -rs

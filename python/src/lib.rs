@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use ::memorbit as core;
-use core::stores::{MySqlOptions, PostgresOptions, RedisOptions, SqliteStore};
+use core::stores::{MongoOptions, MySqlOptions, PostgresOptions, RedisOptions, SqliteStore};
 use core::{BoxError, Changes, EmbeddingModel, Error, Metadata, Scope, Store};
 use pyo3::exceptions::{PyException, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::intern;
@@ -182,6 +182,26 @@ impl RedisStore {
         let options = RedisOptions { max_connections, key_prefix, ssl_root_cert };
         let store =
             py.detach(|| core::stores::RedisStore::connect(url, options)).map_err(to_py_err)?;
+        Ok(PyClassInitializer::from(PyStore(Handle::new(store))).add_subclass(Self))
+    }
+}
+
+#[pyclass(frozen, extends = PyStore, module = "memorbit")]
+struct MongoDBStore;
+
+#[pymethods]
+impl MongoDBStore {
+    #[new]
+    #[pyo3(signature = (url, *, max_connections=10, create_index=true))]
+    fn new(
+        py: Python<'_>,
+        url: &str,
+        max_connections: u32,
+        create_index: bool,
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let options = MongoOptions { max_connections, create_index };
+        let store =
+            py.detach(|| core::stores::MongoStore::connect(url, options)).map_err(to_py_err)?;
         Ok(PyClassInitializer::from(PyStore(Handle::new(store))).add_subclass(Self))
     }
 }
@@ -441,6 +461,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PostgresStore>()?;
     module.add_class::<MySQLStore>()?;
     module.add_class::<RedisStore>()?;
+    module.add_class::<MongoDBStore>()?;
     module.add_class::<custom::PyChanges>()?;
     module.add_function(wrap_pyfunction!(custom::rank_records, module)?)?;
     module.add_function(wrap_pyfunction!(custom::revise, module)?)?;

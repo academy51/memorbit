@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use memorbit::stores::{
-    InMemoryStore, MySqlOptions, MySqlStore, PostgresOptions, PostgresStore, RedisOptions,
-    RedisStore, SqliteStore,
+    InMemoryStore, MongoOptions, MongoStore, MySqlOptions, MySqlStore, PostgresOptions,
+    PostgresStore, RedisOptions, RedisStore, SqliteStore,
 };
 use memorbit::{Error, Memory, Metadata, Record, Scope, Store};
 use mysql::prelude::Queryable;
@@ -130,6 +130,31 @@ fn redis_server() -> Option<Backend> {
     Some(Backend { store: Arc::new(store), _cleanup: Some(Box::new(cleanup)) })
 }
 
+struct DropMongo(mongodb::sync::Database);
+
+impl Drop for DropMongo {
+    fn drop(&mut self) {
+        self.0.drop().run().unwrap();
+    }
+}
+
+/// Runs in its own database, or not at all without MEMORBIT_TEST_MONGODB.
+fn mongodb_server() -> Option<Backend> {
+    let Ok(url) = std::env::var("MEMORBIT_TEST_MONGODB") else {
+        eprintln!("SKIPPED: set MEMORBIT_TEST_MONGODB to a connection URL to run this");
+        return None;
+    };
+    let database = unique_name();
+    // The name goes between the last slash and any options.
+    let (server, options) = url.split_once('?').map_or((url.as_str(), ""), |(a, b)| (a, b));
+    let (server, _) = server.rsplit_once('/').unwrap();
+    let scoped = format!("{server}/{database}?{options}");
+    let client = mongodb::sync::Client::with_uri_str(&url).unwrap();
+    let cleanup = DropMongo(client.database(&database));
+    let store = MongoStore::connect(&scoped, MongoOptions::default()).unwrap();
+    Some(Backend { store: Arc::new(store), _cleanup: Some(Box::new(cleanup)) })
+}
+
 macro_rules! backends {
     ($($backend:ident),*; $tests:tt) => { $(backends!(@one $backend $tests);)* };
     (@one $backend:ident { $($test:ident),* $(,)? }) => {
@@ -143,7 +168,7 @@ macro_rules! backends {
     };
 }
 
-backends!(in_memory, sqlite, postgres_server, mysql_server, mariadb_server, redis_server; {
+backends!(in_memory, sqlite, postgres_server, mysql_server, mariadb_server, redis_server, mongodb_server; {
     records_round_trip,
     scopes_are_enforced,
     ids_are_compared_exactly,
