@@ -14,6 +14,7 @@ Nothing has been released on PyPI yet. The code on `main` has:
 - Original messages kept next to a memory, off by default.
 - Storage in memory, SQLite, Postgres, MySQL or MariaDB, Redis or MongoDB, or in a
   database you connect in Python.
+- Storage in Elasticsearch and OpenSearch, which pick matches with their own index.
 - Learning from conversations with any language model: `learn` checks each fact against
   the user's own words before saving it, and `merge_duplicates` cleans up repeats.
 - Memories that expire: give one an `expires_at`, and it is no longer found after that.

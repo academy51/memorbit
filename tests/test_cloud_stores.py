@@ -1,0 +1,172 @@
+"""What the shared tests don't cover for the search engines and cloud databases."""
+
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+
+import pytest
+from cloud_servers import CLOUD_SERVERS
+
+from memorbit import InMemoryStore, Memory, Scope
+
+
+@pytest.fixture(params=CLOUD_SERVERS)
+def server(request):
+    return CLOUD_SERVERS[request.param]()
+
+
+@pytest.fixture
+def place(server):
+    with server.place() as place:
+        yield place
+
+
+@pytest.fixture
+def store(server, place):
+    return server.open(place)
+
+
+@pytest.fixture
+def memory(store):
+    return Memory(store)
+
+
+def test_the_clients_are_optional():
+    code = (
+        "import sys, memorbit;"
+        "assert not {'elasticsearch', 'opensearchpy', 'boto3', 'azure'} & set(sys.modules)"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_a_taken_id_is_refused_for_everyone(store, memory):
+    added = memory.add("Likes tea", user_id="u1")
+    for user_id in ("u1", "u2"):
+        with pytest.raises(ValueError, match="already exists"):
+            store.insert(replace(added, user_id=user_id, text="Likes coffee"))
+    assert memory.recent(user_id="u1") == [added]
+    assert memory.recent(user_id="u2") == []
+
+
+def test_only_one_of_many_inserts_gets_an_id(store):
+    record = Memory(InMemoryStore()).add("x", user_id="u")
+
+    def insert(i):
+        try:
+            store.insert(replace(record, user_id=f"u{i}"))
+            return 1
+        except ValueError:
+            return 0
+
+    with ThreadPoolExecutor(8) as pool:
+        assert sum(pool.map(insert, range(16))) == 1
+    assert sum(len(store.recent(Scope(f"u{i}", None), None)) for i in range(16)) == 1
+
+
+def test_forgetting_leaves_nothing_behind(server, place, memory):
+    for _ in range(2):
+        added = memory.add("first secret", user_id="u1", agent_id="a1")
+        for text in ("second secret", "third secret"):
+            memory.update(added.id, user_id="u1", agent_id="a1", text=text)
+    assert server.everything(place)
+    assert memory.forget(added.id, user_id="u1", agent_id="a1")
+    assert memory.forget_user(user_id="u1") == 1
+    assert server.everything(place) == []
+
+
+def test_ids_are_compared_exactly(memory):
+    names = ["sam", "Sam", "sam ", " sam", "sám", "sa\u0301m", "sam#x", "sam/x", "*", "日本", "a" * 500]
+    for user_id in names:
+        memory.add(user_id, user_id=user_id)
+        memory.add(user_id, user_id="agents", agent_id=user_id)
+    for user_id in names:
+        assert [r.text for r in memory.recent(user_id=user_id)] == [user_id]
+        assert [r.text for r in memory.recent(user_id="agents", agent_id=user_id)] == [user_id]
+        assert [r.text for r in memory.recent(user_id=user_id, limit=5)] == [user_id]
+
+
+@pytest.mark.parametrize("id", ["..", "a/b", "_search", "x?y=1", "a#b", "*", "x" * 3000])
+def test_an_impossible_id_is_not_found(memory, id):
+    assert memory.get(id, user_id="u1") is None
+    assert memory.history(id, user_id="u1") == []
+    assert memory.update(id, user_id="u1", text="x") is None
+    assert memory.forget(id, user_id="u1") is False
+
+
+def test_recent_reads_past_other_agents_and_pages(memory):
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda i: memory.add("mine", user_id="u1", agent_id="a1"), range(3)))
+        # About 2.5 MB. DynamoDB answers with at most 1 MB at a time.
+        big = "word " * 5000
+        list(pool.map(lambda i: memory.add(big, user_id="u1", agent_id="a2"), range(100)))
+    mine = memory.recent(user_id="u1", agent_id="a1", limit=2)
+    assert mine == memory.recent(user_id="u1", agent_id="a1")[:2]
+    assert len(mine) == 2
+    everything = memory.recent(user_id="u1", agent_id="a2")
+    assert len(everything) == 100
+    assert everything == sorted(everything, key=lambda r: r.created_at, reverse=True)
+
+
+def test_search_finds_the_right_one_among_many(store):
+    def embed(text):
+        return [1.0, 0.0, 0.1] if "sushi" in text or "dinner" in text else [0.1, 1.0, 0.0]
+
+    memory = Memory(store, embedder=embed)
+    memory.add("loves sushi", user_id="u1")
+    memory.add("the locker code is 4417", user_id="u1")
+    with ThreadPoolExecutor(8) as pool:
+        # Another user's better matches must not push this user's out.
+        list(pool.map(lambda i: memory.add("dinner sushi", user_id="u2"), range(250)))
+        list(pool.map(lambda i: memory.add(f"note {i} on code", user_id="u1"), range(250)))
+    assert memory.search("dinner", user_id="u1", limit=1)[0].record.text == "loves sushi"
+    found = memory.search("locker code", user_id="u1", limit=1)
+    assert found[0].record.text == "the locker code is 4417"
+    assert len(memory.search("dinner", user_id="u2", limit=240)) == 240
+    assert memory.forget_user(user_id="u2") == 250
+
+
+def test_a_vector_of_zeros_is_kept(store):
+    memory = Memory(store, embedder=lambda text: [0.0, 0.0])
+    added = memory.add("blank", user_id="u1")
+    assert memory.get(added.id, user_id="u1").embedding == [0.0, 0.0]
+    assert [r.record.id for r in memory.search("blank", user_id="u1")] == [added.id]
+
+
+def test_updates_and_a_delete_at_the_same_time(server, place, memory):
+    added = memory.add("start", user_id="u1")
+
+    def change(i):
+        if i == 10:
+            return memory.forget(added.id, user_id="u1")
+        return memory.update(added.id, user_id="u1", text=f"t{i}")
+
+    with ThreadPoolExecutor(8) as pool:
+        assert list(pool.map(change, range(30)))[10] is True
+    assert server.everything(place) == []
+
+
+def test_a_memory_that_is_too_big_changes_nothing(server, place, memory):
+    if server.too_big is None:
+        pytest.skip("the limit is far larger")
+    added = memory.add("small", user_id="u1")
+    with pytest.raises(Exception, match="(?i)too ?large|maximum allowed size"):
+        memory.update(added.id, user_id="u1", text="x" * server.too_big)
+    with pytest.raises(Exception, match="(?i)too ?large|maximum allowed size"):
+        memory.add("x" * server.too_big, user_id="u1")
+    assert memory.recent(user_id="u1") == [added]
+    assert len(server.everything(place)) == 2  # the memory and its claim on the id
+
+
+def test_stores_can_start_at_the_same_time_and_share(server, place):
+    with ThreadPoolExecutor(4) as pool:
+        stores = list(pool.map(lambda _: server.open(place), range(4)))
+    added = Memory(stores[0]).add("x", user_id="u1")
+    for other in (stores[3], server.open(place, create=False)):
+        assert Memory(other).get(added.id, user_id="u1") == added
+
+
+def test_a_missing_place_is_an_error_if_it_may_not_be_created(server, place):
+    # Without a check, a search engine would make an index with the wrong types.
+    with pytest.raises(Exception, match="(?i)not exist|not found|notfound"):
+        Memory(server.open(place, create=False)).add("x", user_id="u1")

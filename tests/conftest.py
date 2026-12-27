@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 import pytest
+from cloud_servers import CLOUD_SERVERS
 
 from memorbit import InMemoryStore, MongoDBStore, MySQLStore, PostgresStore, RedisStore, SQLiteStore
 
@@ -89,9 +90,14 @@ def mongodb_url():
         client.drop_database(database)
 
 
-@pytest.fixture(params=["in_memory", "sqlite", "postgres", "mysql", "mariadb", "redis", "mongodb", "python"])
+@pytest.fixture(params=["in_memory", "sqlite", "postgres", "mysql", "mariadb", "redis", "mongodb", "python", *CLOUD_SERVERS])
 def store(request, tmp_path):
     """Every test that uses this runs once per backend. Add new backends here."""
+    if request.param in CLOUD_SERVERS:
+        server = CLOUD_SERVERS[request.param]()
+        with server.place() as place:
+            yield server.open(place)
+        return
     if request.param == "in_memory":
         store = InMemoryStore()
     elif request.param == "sqlite":

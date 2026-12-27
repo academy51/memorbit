@@ -20,6 +20,8 @@
 ::: memorbit.MySQLStore
 ::: memorbit.RedisStore
 ::: memorbit.MongoDBStore
+::: memorbit.elasticsearch.ElasticsearchStore
+::: memorbit.opensearch.OpenSearchStore
 
 ## Your own storage
 

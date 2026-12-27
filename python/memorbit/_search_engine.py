@@ -1,0 +1,255 @@
+"""What Elasticsearch and OpenSearch share, which is most of their REST API."""
+
+from __future__ import annotations
+
+from abc import abstractmethod
+from typing import Any
+
+from ._core import rank_records
+from ._models import EmbeddingModel, Record, Revision, Scope, SearchResult
+from ._versioned import (
+    Current,
+    VersionedStore,
+    from_micros,
+    newest_first,
+    read_replaced,
+    read_version,
+    to_micros,
+    version_fields,
+)
+
+# One document holds a memory with its replaced versions, in "history", because
+# these databases change only one document as a single step.
+#
+# "embedding" is the exact vector. "vector" is a copy for the index, which may
+# round it. It is mapped once the number of dimensions is known.
+
+_KEYWORD = {"type": "keyword"}
+_LONG = {"type": "long"}
+_STORED = {"type": "keyword", "index": False, "doc_values": False}
+_PROPERTIES = {
+    "id": _KEYWORD,
+    "user_id": _KEYWORD,
+    "agent_id": _KEYWORD,
+    "created_at": _LONG,
+    "text": {"type": "text"},
+    "source": _STORED,
+    "metadata": _STORED,
+    "embedding": _STORED,
+    "updated_at": _LONG,
+    "version": _LONG,
+    "valid_from": _LONG,
+    "valid_to": _LONG,
+    "history": {"type": "object", "enabled": False},
+}
+_PAGE = 1000
+_MOST_RESULTS = 10_000  # The servers' own limit for one search.
+_CANDIDATES = 200
+_CONFLICT = 409
+
+
+class SearchEngineStore(VersionedStore):
+    _settings: dict[str, Any] = {}
+
+    def __init__(self, index: str, create_index: bool) -> None:
+        self._index = index
+        self._embedding_index = f"{index}_embedding"
+        for name, properties in (
+            (self._index, _PROPERTIES),
+            (self._embedding_index, {"name": _STORED, "dimensions": _LONG}),
+        ):
+            if self._call("HEAD", f"/{name}", accept=(404,))[0] != 404:
+                continue
+            if not create_index:
+                raise ValueError(f"the index {name} does not exist")
+            body = {
+                "settings": self._settings if name == index else {},
+                "mappings": {"dynamic": False, "properties": properties},
+            }
+            status, answer = self._call("PUT", f"/{name}", body=body, accept=(400,))
+            # Another process may have created it in the meantime.
+            if status == 400 and "resource_already_exists" not in str(answer):
+                raise RuntimeError(f"could not create the index {name}: {answer}")
+
+    @abstractmethod
+    def _call(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        body: Any = None,
+        accept: tuple[int, ...] = (),
+    ) -> tuple[int, Any]:
+        """Send a request. Return the status and the answer.
+
+        An error status raises the client's own error, unless it is in accept.
+        """
+
+    @abstractmethod
+    def _vector_mapping(self, dimensions: int) -> dict[str, Any]: ...
+
+    @abstractmethod
+    def _vector_search(
+        self, vector: list[float], count: int, filter: dict[str, Any]
+    ) -> dict[str, Any]: ...
+
+    def insert(self, record: Record) -> None:
+        body = {
+            **self._fields(record),
+            "id": record.id,
+            "user_id": record.user_id,
+            "agent_id": record.agent_id,
+            "created_at": to_micros(record.created_at),
+            "history": [],
+        }
+        # Searches see a change only after a refresh.
+        path = f"/{self._index}/_create/{record.id}"
+        status, _ = self._call(
+            "PUT", path, params={"refresh": "true"}, body=body, accept=(_CONFLICT,)
+        )
+        if status == _CONFLICT:
+            raise ValueError("a memory with this id already exists")
+
+    def recent(self, scope: Scope, limit: int | None) -> list[Record]:
+        records: list[Record] = []
+        body: dict[str, Any] = {
+            "query": _in_scope(scope),
+            "sort": [{"created_at": "desc"}, {"id": "desc"}],
+        }
+        while limit is None or len(records) < limit:
+            body["size"] = _PAGE if limit is None else min(_PAGE, limit - len(records))
+            hits = self._hits(body)
+            records += [_to_record(hit["_source"]) for hit in hits]
+            if len(hits) < body["size"]:
+                break
+            body["search_after"] = hits[-1]["sort"]
+        return records
+
+    def delete_all(self, user_id: str, agent_id: str | None) -> int:
+        filters = [{"term": {"user_id": user_id}}]
+        if agent_id is not None:
+            filters.append({"term": {"agent_id": agent_id}})
+        deleted = 0
+        while True:
+            # Deleting starts with a search, so show it every change first.
+            self._call("POST", f"/{self._index}/_refresh")
+            _, answer = self._call(
+                "POST",
+                f"/{self._index}/_delete_by_query",
+                params={"conflicts": "proceed", "refresh": "true"},
+                body={"query": {"bool": {"filter": filters}}},
+            )
+            deleted += answer["deleted"]
+            if answer["failures"] or answer["timed_out"]:
+                raise RuntimeError(f"not everything was deleted: {answer}")
+            # Memories that were being changed at the same moment are left over.
+            if not answer["version_conflicts"]:
+                return int(deleted)
+
+    def register_embedding(self, model: EmbeddingModel) -> EmbeddingModel:
+        path = f"/{self._embedding_index}"
+        self._call(
+            "PUT",
+            f"{path}/_create/1",
+            body={"name": model.name, "dimensions": model.dimensions},
+            accept=(_CONFLICT,),
+        )
+        saved = self._call("GET", f"{path}/_doc/1")[1]["_source"]
+        mapping = {"properties": {"vector": self._vector_mapping(saved["dimensions"])}}
+        _, answer = self._call("GET", f"/{self._index}/_mapping")
+        # An alias answers with the name of the index behind it.
+        if any("vector" not in index["mappings"]["properties"] for index in answer.values()):
+            self._call("PUT", f"/{self._index}/_mapping", body=mapping)
+        return EmbeddingModel(saved["name"], saved["dimensions"])
+
+    def search(
+        self, scope: Scope, query: str, embedding: list[float] | None, limit: int
+    ) -> list[SearchResult]:
+        """Let the index pick candidates, then rank those as the other stores do."""
+        count = min(max(limit, _CANDIDATES), _MOST_RESULTS)
+        in_scope = _in_scope(scope)
+        words = {"bool": {"must": {"match": {"text": query}}, "filter": in_scope}}
+        hits = self._hits({"query": words, "size": count})
+        if embedding and any(embedding):
+            hits += self._hits(
+                {**self._vector_search(embedding, count, in_scope), "size": count}
+            )
+        found = {hit["_id"]: _to_record(hit["_source"]) for hit in hits}
+        return rank_records(newest_first(list(found.values())), query, embedding, limit)
+
+    def _hits(self, body: dict[str, Any]) -> list[dict[str, Any]]:
+        _, answer = self._call(
+            "POST",
+            f"/{self._index}/_search",
+            # An error is better than memories that are missing without a word.
+            params={"allow_partial_search_results": "false"},
+            body={"_source": {"excludes": ["history", "vector"]}, **body},
+        )
+        hits: list[dict[str, Any]] = answer["hits"]["hits"]
+        return hits
+
+    def _document(self, id: str) -> dict[str, Any] | None:
+        # Unlike a search, this always sees the latest change.
+        path = f"/{self._index}/_doc/{id}"
+        status, answer = self._call("GET", path, accept=(404,))
+        return answer if status != 404 else None
+
+    def _read(self, id: str, scope: Scope) -> Current | None:
+        document = self._document(id)
+        if document is None:
+            return None
+        record = _to_record(document["_source"])
+        if record.user_id != scope.user_id or record.agent_id not in (None, scope.agent_id):
+            return None
+        return Current(record, document)
+
+    def _replaced(self, current: Current) -> list[Record]:
+        return [
+            read_replaced(old, current.record) for old in reversed(current.tag["_source"]["history"])
+        ]
+
+    def _save(self, old: Current, revision: Revision) -> bool:
+        body = {**old.tag["_source"], **self._fields(revision.current)}
+        if revision.replaced:
+            body["history"] = [*body["history"], version_fields(revision.replaced)]
+        return self._change("PUT", old, body)
+
+    def _remove(self, old: Current) -> bool:
+        return self._change("DELETE", old)
+
+    def _change(self, method: str, old: Current, body: dict[str, Any] | None = None) -> bool:
+        params = {
+            "if_seq_no": old.tag["_seq_no"],
+            "if_primary_term": old.tag["_primary_term"],
+            "refresh": "true",
+        }
+        path = f"/{self._index}/_doc/{old.record.id}"
+        status, _ = self._call(method, path, params=params, body=body, accept=(404, _CONFLICT))
+        return status not in (404, _CONFLICT)
+
+    def _fields(self, record: Record) -> dict[str, Any]:
+        # A vector of zeros has no direction, and the index refuses it.
+        vector = record.embedding if record.embedding and any(record.embedding) else None
+        return {**version_fields(record), "vector": vector}
+
+
+def _in_scope(scope: Scope) -> dict[str, Any]:
+    agents: list[dict[str, Any]] = [{"bool": {"must_not": {"exists": {"field": "agent_id"}}}}]
+    if scope.agent_id is not None:
+        agents.append({"term": {"agent_id": scope.agent_id}})
+    return {
+        "bool": {
+            "filter": [{"term": {"user_id": scope.user_id}}, {"bool": {"should": agents}}],
+        }
+    }
+
+
+def _to_record(source: dict[str, Any]) -> Record:
+    return read_version(
+        source,
+        id=source["id"],
+        user_id=source["user_id"],
+        agent_id=source["agent_id"],
+        created_at=from_micros(source["created_at"]),
+    )

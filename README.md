@@ -463,6 +463,7 @@ versions keep their own message, and forgetting a memory deletes it.
 | MySQL, MariaDB | `MySQLStore("mysql://user:password@host:3306/database")` | servers and several processes |
 | Redis, Valkey | `RedisStore("redis://:password@host:6379/0")` | servers that already run Redis |
 | MongoDB | `MongoDBStore("mongodb://user:password@host:27017/database")` | servers and several processes |
+| Elasticsearch, OpenSearch | `ElasticsearchStore(client)`, `OpenSearchStore(client)` | many memories per user |
 
 **Supabase** is Postgres, so pass the connection string from your project's
 Connect dialog to `PostgresStore`.
@@ -524,6 +525,51 @@ tested on Redis 7.0 and Valkey 7.2, and not yet on a hosted service.
 This was tested on a single MongoDB 9.0 server, and not yet on Atlas or a
 replica set.
 
+### Search engines and cloud databases
+
+These work from Python only. Each needs its database's own client library, which
+memorbit alone doesn't install. You set up the client yourself, so every way to sign
+in works. Errors are the client's own.
+
+**Elasticsearch** 8.12 or newer: `pip install "memorbit[elasticsearch]"`. Install a
+client with the same major version as your server, for example `"elasticsearch<9"`.
+
+```python
+from elasticsearch import Elasticsearch
+from memorbit.elasticsearch import ElasticsearchStore
+
+store = ElasticsearchStore(Elasticsearch("https://localhost:9200", api_key=key))
+```
+
+**OpenSearch** 2.9 or newer: `pip install "memorbit[opensearch]"`. For Amazon
+OpenSearch Service, sign in with your AWS role:
+
+```python
+import boto3
+from memorbit.opensearch import OpenSearchStore
+from opensearchpy import OpenSearch, Urllib3AWSV4SignerAuth, Urllib3HttpConnection
+
+auth = Urllib3AWSV4SignerAuth(boto3.Session().get_credentials(), "us-east-1", "es")
+store = OpenSearchStore(OpenSearch(
+    "https://my-domain.us-east-1.es.amazonaws.com",
+    http_auth=auth,
+    connection_class=Urllib3HttpConnection,
+))
+```
+
+- For both, the index picks at least 200 candidates by words and 200 by meaning,
+  and memorbit ranks those. Scores can differ a little from other backends.
+- Every change is visible to searches right away. That costs the server some work,
+  so expect fewer writes per second than from a database.
+- One search returns at most 10,000 memories. Elasticsearch takes vectors of up to
+  4,096 numbers.
+- A memory and all its old versions are one document.
+- Amazon OpenSearch *Serverless* won't work: it lacks calls that the store needs.
+
+These were tested on single local servers, Elasticsearch 8.12 and 9.2 and OpenSearch
+2.9 and 3.3, without sign-in. They were not yet tried on Elastic Cloud, Amazon
+OpenSearch Service or a cluster.
+
 ### When a new version changes the tables
 
 SQLite, Postgres, MySQL and MariaDB databases remember their version in a table
@@ -571,7 +617,7 @@ let found = memory.search("Any peanuts in this?", &sam, 5)?;
 
 <!-- --8<-- [start:limits] -->
 - Redis, MongoDB and Python-written stores read all of a user's memories for each
-  search, unless they bring their own. The others use an index:
+  search, except the ones for Elasticsearch and OpenSearch. The others use an index:
 
     | Time for one search, one user | SQLite | Postgres | MySQL | MariaDB | In memory |
     | --- | --- | --- | --- | --- | --- |
@@ -602,6 +648,7 @@ let found = memory.search("Any peanuts in this?", &sam, 5)?;
 ```sh
 python -m venv .venv && . .venv/bin/activate
 pip install maturin pytest 'psycopg[binary]' 'pymysql[rsa]' redis pymongo
+pip install elasticsearch opensearch-py
 pip install langchain langgraph 'a2a-sdk[http-server]' mcp  # for the agent tests
 pip install strands-agents google-adk llama-index-core agent-framework-core crewai  # Python 3.11 to 3.13
 maturin develop && pytest   # every backend, from Python
@@ -617,6 +664,8 @@ export MEMORBIT_TEST_MYSQL=mysql://user:password@127.0.0.1:3306/mysql
 export MEMORBIT_TEST_MARIADB=mysql://user:password@127.0.0.1:3307/mysql
 export MEMORBIT_TEST_REDIS=redis://127.0.0.1:6379/0
 export MEMORBIT_TEST_MONGODB=mongodb://127.0.0.1:27017/test
+export MEMORBIT_TEST_ELASTICSEARCH=http://127.0.0.1:9200
+export MEMORBIT_TEST_OPENSEARCH=http://127.0.0.1:9201
 ```
 <!-- --8<-- [end:tests] -->
 

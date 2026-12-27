@@ -41,6 +41,8 @@ google-adk = ["google-adk>=2.7,<3"]
 llama-index = ["llama-index-core>=0.14.21,<0.15"]
 agent-framework = ["agent-framework-core>=1.0,<2"]
 crewai = ["crewai>=1.14.4,<2"]
+elasticsearch = ["elasticsearch>=8.12"]
+opensearch = ["opensearch-py>=2.4"]
 dev = ["pytest>=8", "psycopg[binary]>=3.2", "pymysql[rsa]>=1.1", "redis>=5", "pymongo>=4.9"]
 
 [tool.maturin]
