@@ -1,6 +1,6 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use chrono::{DateTime, SubsecRound, Utc};
+use chrono::{DateTime, Utc};
 
 use crate::stores::InMemoryStore;
 use crate::{
@@ -146,9 +146,13 @@ impl Memory {
     }
 }
 
-/// Databases keep microseconds, so do the same everywhere.
+/// The time in microseconds, which is what databases keep. Never the same twice
+/// in one process, so that "newest first" holds even where the clock is coarse.
 fn now() -> DateTime<Utc> {
-    Utc::now().trunc_subsecs(6)
+    static LAST: Mutex<i64> = Mutex::new(0);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    *last = Utc::now().timestamp_micros().max(*last + 1);
+    DateTime::from_timestamp_micros(*last).unwrap_or_default()
 }
 
 fn check_scope(scope: &Scope) -> Result<()> {
@@ -172,4 +176,15 @@ fn check_limit(limit: usize) -> Result<()> {
         return Err(Error::Invalid("limit must be at least 1".into()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::now;
+
+    #[test]
+    fn times_always_increase() {
+        let times: Vec<_> = (0..10_000).map(|_| now()).collect();
+        assert!(times.windows(2).all(|pair| pair[0] < pair[1]));
+    }
 }
