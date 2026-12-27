@@ -155,7 +155,12 @@ impl PostgresStore {
 }
 
 fn saved_version(client: &mut impl GenericClient) -> Result<usize> {
-    let exists = "SELECT to_regclass('memorbit_upgrades') IS NOT NULL";
+    // Not to_regclass: it can answer from a cache that is older than the lock which
+    // upgrade() has just waited for. Reading a table brings the cache up to date.
+    let exists = "SELECT EXISTS (
+        SELECT FROM pg_catalog.pg_class
+        WHERE relname = 'memorbit_upgrades' AND pg_catalog.pg_table_is_visible(oid)
+    )";
     if !client.query_typed(exists, &[])?[0].try_get::<_, bool>(0)? {
         return Ok(0);
     }
