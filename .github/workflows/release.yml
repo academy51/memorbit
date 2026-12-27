@@ -1,8 +1,8 @@
 name: Release
 
 # Publishing a GitHub release builds the packages and uploads them to PyPI.
-# Pushes to main and pull requests that touch the packaging build and test them,
-# and upload nothing.
+# Pushes to main and pull requests that change the code, the tests or the packaging
+# build and test them, and upload nothing.
 on:
   release:
     types: [published]
@@ -16,6 +16,9 @@ on:
       - about.toml
       - about.hbs
       - THIRD_PARTY_LICENSES.txt
+      - "core/**"
+      - "python/**"
+      - "tests/**"
   pull_request:
     paths: *packaging
 

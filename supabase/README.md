@@ -51,5 +51,6 @@ your project's connection string is enough, and nobody else can read the tables.
 - Search compares the query with each of the user's memories, which is exact. With
   10,000 memories of 1,536 numbers each it took about 120 ms on a small machine.
 
-Tested on Postgres 16 with pgvector and a copy of Supabase's roles and sign-in
-function, not yet on a real Supabase project.
+Tested on a real Supabase project with Postgres 17, through its session pooler and
+its transaction pooler. Requests from an app were imitated there with Supabase's roles.
+Real sign-ups and the web API were tested on a local copy of Supabase.

@@ -481,8 +481,8 @@ Connect dialog to `PostgresStore`.
 To let signed-in users read and search their own memories from your app, add the
 [Supabase extension](https://github.com/academy51/memorbit/blob/main/supabase/README.md).
 
-This was tested on Postgres 16 set up like Supabase, and not yet on a real
-Supabase project or through a pooler.
+This was tested on a real Supabase project with Postgres 17, through its session
+pooler and its transaction pooler.
 
 **Postgres** needs version 14 or newer. If the database has pgvector, `PostgresStore`
 uses it to compare vectors, and works without it too. Change the text of a memory with
