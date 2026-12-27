@@ -104,8 +104,8 @@ class MongoDBStore(Store):
 
     The url looks like mongodb://user:password@host:27017/database, or
     mongodb+srv:// for Atlas. It must name the database. One memory with all its
-    old versions can take up to 16 MB. Pass create_index=False if the index
-    exists and the user may not create one.
+    old versions can take up to 16 MB. Pass create_index=False if the
+    indexes exist and the user may not create them.
     """
 
     def __new__(

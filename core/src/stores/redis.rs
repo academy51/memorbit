@@ -1,3 +1,4 @@
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -6,15 +7,31 @@ use chrono::{DateTime, Utc};
 use redis::{Client, RedisError, Script, TlsCertificates};
 use serde_json::{Value, json};
 
-use super::{pack, unpack};
-use crate::{Changes, EmbeddingModel, Error, Metadata, Record, Result, Revision, Scope, Store};
+use super::index::{Entry, Member, QuerySketch, Shortlist};
+use super::{index, pack, unpack};
+use crate::ranking::query_words;
+use crate::{
+    Changes, EmbeddingModel, Error, Metadata, Record, Result, Revision, Scope, SearchResult, Store,
+};
 
-// Each user has four keys, so forgetting a user deletes exactly those:
+// Each user has eight keys, so forgetting a user deletes exactly those:
 //
 //   records  hash        id -> the current version
 //   owners   hash        id -> agent id, only for memories that are not shared
 //   index    sorted set  id, by the time it was created
 //   history  hash        "id:version" -> a replaced version
+//
+// and five for searches, which index.rs explains. In these a memory has a number,
+// because postings with ids would take several times the space of the memories.
+//
+//   words     hash  a word's key, then a block -> postings: the number of a memory
+//                   with this word, and how often the word occurs there. A block is
+//                   for 1024 numbers, so that a change rewrites little.
+//                   The empty word is in every memory. "next" is the next number.
+//   members   hash  number -> when it was created, how many words it has, its id
+//   sketches  hash  number -> the sketch of the embedding, if it has one
+//   indexed   hash  id -> its number and the keys of its words, to remove it again
+//   ends      sorted set  number, by the time the memory expires, if it does
 //
 // All users share three more:
 //
@@ -45,8 +62,67 @@ local function expire(id, time, user)
     end
 end
 ";
+const INDEX: &str = "
+local function field(key, number)
+    return key .. struct.pack('>I4', math.floor(number / 1024))
+end
+-- An agent's words have their own keys. So if all of its memories go, their
+-- postings can too, without looking for this one.
+local function unindex(id, whole_agent)
+    local entry = redis.call('HGET', KEYS[11], id)
+    if not entry then return end
+    local packed = entry:sub(1, 4)
+    local number = struct.unpack('>I4', packed)
+    for i = 5, #entry, 8 do
+        local word = field(entry:sub(i, i + 7), number)
+        local postings = not whole_agent and redis.call('HGET', KEYS[8], word)
+        if not postings or #postings == 8 then
+            redis.call('HDEL', KEYS[8], word)
+        else
+            local at = postings:find(packed, 1, true)
+            while at % 8 ~= 1 do at = postings:find(packed, at + 1, true) end
+            redis.call('HSET', KEYS[8], word, postings:sub(1, at - 1) .. postings:sub(at + 8))
+        end
+    end
+    redis.call('HDEL', KEYS[9], packed)
+    redis.call('HDEL', KEYS[10], packed)
+    redis.call('HDEL', KEYS[11], id)
+    redis.call('ZREM', KEYS[12], packed)
+    return number
+end
+-- Copies when a memory expires, by its number.
+local function save_end(id)
+    local entry = redis.call('HGET', KEYS[11], id)
+    if not entry then return end
+    local time = redis.call('ZSCORE', KEYS[6], id)
+    if time then
+        redis.call('ZADD', KEYS[12], time, entry:sub(1, 4))
+    else
+        redis.call('ZREM', KEYS[12], entry:sub(1, 4))
+    end
+end
+-- Takes the key and count of each word, starting with the empty one.
+local function index(id, created_at, words, sketch)
+    local number = unindex(id) or redis.call('HINCRBY', KEYS[8], 'next', 1) - 1
+    local packed = struct.pack('>I4', number)
+    local keys = {}
+    for i = 1, #words, 12 do
+        local key = words:sub(i, i + 7)
+        local word = field(key, number)
+        local postings = redis.call('HGET', KEYS[8], word) or ''
+        redis.call('HSET', KEYS[8], word, postings .. packed .. words:sub(i + 8, i + 11))
+        keys[#keys + 1] = key
+    end
+    redis.call('HSET', KEYS[9], packed, created_at .. words:sub(9, 12) .. id)
+    if sketch ~= '' then redis.call('HSET', KEYS[10], packed, sketch) end
+    redis.call('HSET', KEYS[11], id, packed .. table.concat(keys))
+    save_end(id)
+end
+";
 const REMOVE: &str = "
-local function remove(id)
+local function remove(id, whole_agent)
+    unindex(id, whole_agent)
+    if redis.call('HLEN', KEYS[11]) == 0 then redis.call('DEL', KEYS[8]) end
     redis.call('HDEL', KEYS[1], id)
     redis.call('HDEL', KEYS[2], id)
     redis.call('ZREM', KEYS[3], id)
@@ -62,15 +138,15 @@ end
 
 static INSERT: LazyLock<Script> = LazyLock::new(|| {
     Script::new(&format!(
-        "{EXPIRE}
+        "{EXPIRE}{INDEX}
 if redis.call('SADD', KEYS[5], ARGV[1]) == 0 then
     return redis.error_reply('ERR a memory with this id already exists')
 end
 redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
 expire(ARGV[1], ARGV[4], ARGV[5])
-if ARGV[6] then redis.call('HSET', KEYS[2], ARGV[1], ARGV[6]) end
+if ARGV[9] then redis.call('HSET', KEYS[2], ARGV[1], ARGV[9]) end
 redis.call('ZADD', KEYS[3], ARGV[3], ARGV[1])
-"
+index(ARGV[1], ARGV[6], ARGV[7], ARGV[8])"
     ))
 });
 static GET: LazyLock<Script> = LazyLock::new(|| {
@@ -112,17 +188,56 @@ return versions"
 /// Saves a change only if the record is still the one it was worked out from.
 static REPLACE: LazyLock<Script> = LazyLock::new(|| {
     Script::new(&format!(
-        "{EXPIRE}
+        "{EXPIRE}{INDEX}
 if redis.call('HGET', KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
 redis.call('HSET', KEYS[1], ARGV[1], ARGV[3])
 expire(ARGV[1], ARGV[4], ARGV[5])
-if ARGV[6] then redis.call('HSET', KEYS[4], ARGV[6], ARGV[7]) end
+if ARGV[7] ~= '' then
+    index(ARGV[1], ARGV[6], ARGV[7], ARGV[8])
+else
+    save_end(ARGV[1])
+end
+if ARGV[9] then redis.call('HSET', KEYS[4], ARGV[9], ARGV[10]) end
 return 1"
     ))
 });
+/// Indexes a record if it is still the one the entry was made from. Removes the
+/// entry of a record that is gone.
+static REINDEX: LazyLock<Script> = LazyLock::new(|| {
+    Script::new(&format!(
+        "{INDEX}
+local saved = redis.call('HGET', KEYS[1], ARGV[1])
+if not saved then
+    unindex(ARGV[1])
+elseif saved == ARGV[2] then
+    index(ARGV[1], ARGV[3], ARGV[4], ARGV[5])
+end"
+    ))
+});
+/// Returns whether every record is indexed, the numbers of those that have expired,
+/// and the postings of each word key.
+static LOOK_UP: LazyLock<Script> = LazyLock::new(|| {
+    Script::new(
+        "
+local found = {
+    redis.call('HLEN', KEYS[1]) == redis.call('HLEN', KEYS[11]) and '1' or '',
+    table.concat(redis.call('ZRANGEBYSCORE', KEYS[12], '-inf', ARGV[1])),
+}
+local last = math.floor((tonumber(redis.call('HGET', KEYS[8], 'next')) or 0) / 1024)
+for i = 2, #ARGV do
+    local blocks = {}
+    for block = 0, last do
+        local word = ARGV[i] .. struct.pack('>I4', block)
+        blocks[#blocks + 1] = redis.call('HGET', KEYS[8], word) or ''
+    end
+    found[i + 1] = table.concat(blocks)
+end
+return found",
+    )
+});
 static DELETE: LazyLock<Script> = LazyLock::new(|| {
     Script::new(&format!(
-        "{VISIBLE}{REMOVE}
+        "{VISIBLE}{INDEX}{REMOVE}
 if redis.call('HEXISTS', KEYS[1], ARGV[1]) == 0 then return 0 end
 if not visible(KEYS[2], ARGV[1], ARGV[2]) then return 0 end
 remove(ARGV[1])
@@ -131,12 +246,12 @@ return 1"
 });
 static DELETE_AGENT: LazyLock<Script> = LazyLock::new(|| {
     Script::new(&format!(
-        "{REMOVE}
+        "{INDEX}{REMOVE}
 local count = 0
 local owners = redis.call('HGETALL', KEYS[2])
 for i = 1, #owners, 2 do
     if owners[i + 1] == ARGV[1] then
-        remove(owners[i])
+        remove(owners[i], true)
         count = count + 1
     end
 end
@@ -153,6 +268,7 @@ for _, id in ipairs(ids) do
     redis.call('HDEL', KEYS[7], id)
 end
 redis.call('UNLINK', KEYS[1], KEYS[2], KEYS[3], KEYS[4])
+redis.call('UNLINK', KEYS[8], KEYS[9], KEYS[10], KEYS[11], KEYS[12])
 return #ids",
     )
 });
@@ -172,7 +288,7 @@ return found",
 /// Checks the time again, because an update may have extended it.
 static DELETE_EXPIRED: LazyLock<Script> = LazyLock::new(|| {
     Script::new(&format!(
-        "{VISIBLE}{REMOVE}
+        "{VISIBLE}{INDEX}{REMOVE}
 if not expired(ARGV[1], ARGV[2]) then return 0 end
 remove(ARGV[1])
 return 1"
@@ -181,6 +297,8 @@ return 1"
 
 /// How many records to ask for at once. Redis serves other clients in between.
 const BATCH: usize = 200;
+/// How many members or sketches, which are much smaller.
+const INDEX_BATCH: usize = 2000;
 
 pub struct RedisOptions {
     pub max_connections: u32,
@@ -238,11 +356,23 @@ impl RedisStore {
         self.pool.get().map_err(Error::storage)
     }
 
-    /// A user's four keys and the three shared ones.
-    fn keys(&self, user_id: &str) -> [String; 7] {
+    /// A user's keys, with the three shared ones in the middle.
+    fn keys(&self, user_id: &str) -> [String; 12] {
         let user = |name: &str| self.key(&format!("user:{user_id}:{name}"));
-        let [ids, expires, expiring] = ["ids", "expires", "expiring"].map(|name| self.key(name));
-        [user("records"), user("owners"), user("index"), user("history"), ids, expires, expiring]
+        [
+            user("records"),
+            user("owners"),
+            user("index"),
+            user("history"),
+            self.key("ids"),
+            self.key("expires"),
+            self.key("expiring"),
+            user("words"),
+            user("members"),
+            user("sketches"),
+            user("indexed"),
+            user("ends"),
+        ]
     }
 
     /// The braces keep a store on one node of a cluster, which scripts require.
@@ -268,6 +398,104 @@ impl RedisStore {
         let now = now();
         self.run(&GET, &scope.user_id, &with_agent(vec![id.as_bytes(), now.as_bytes()], scope))
     }
+
+    /// Reads fields of a hash, in batches. Returns `None` for those not there.
+    fn get_fields<T: redis::ToRedisArgs>(
+        &self,
+        key: &str,
+        fields: &[T],
+        batch: usize,
+    ) -> Result<Vec<Option<Vec<u8>>>> {
+        let mut connection = self.connection()?;
+        let mut found = Vec::with_capacity(fields.len());
+        for fields in fields.chunks(batch) {
+            let values: Vec<Option<Vec<u8>>> =
+                redis::cmd("HMGET").arg(key).arg(fields).query(&mut *connection)?;
+            found.extend(values);
+        }
+        Ok(found)
+    }
+
+    /// Finds the numbers of the records with each word, and how often it occurs
+    /// there, without those that have expired. Also tells whether every record of the
+    /// user is in the index.
+    fn look_up(&self, scope: &Scope, words: &[String]) -> Result<(bool, Vec<Postings>)> {
+        let keys: Vec<_> = words
+            .iter()
+            .flat_map(|word| index::scope_keys(scope, word))
+            .map(i64::to_be_bytes)
+            .collect();
+        let now = now();
+        let mut args = vec![now.as_bytes()];
+        args.extend(keys.iter().map(|key| &key[..]));
+        let found: Vec<Vec<u8>> = self.run(&LOOK_UP, &scope.user_id, &args)?;
+        let [complete, expired, postings @ ..] = &found[..] else {
+            return Err(unreadable("index"));
+        };
+        let expired: HashSet<u32> =
+            expired.as_chunks().0.iter().map(|number| u32::from_be_bytes(*number)).collect();
+        let hits = postings.chunks(keys.len() / words.len()).map(|postings| {
+            let postings = postings.iter().flat_map(|postings| postings.as_chunks::<8>().0);
+            let postings = postings.map(|&[a, b, c, d, count @ ..]| {
+                (u32::from_be_bytes([a, b, c, d]), u32::from_be_bytes(count))
+            });
+            postings
+                .filter(|(number, _)| !expired.contains(number))
+                .map(|(number, count)| (i64::from(number), count))
+                .collect()
+        });
+        Ok((!complete.is_empty(), hits.collect()))
+    }
+
+    /// Indexes what a memorbit from before there was an index has written.
+    fn catch_up(&self, user_id: &str) -> Result<()> {
+        let [records, .., indexed, _] = self.keys(user_id);
+        let (saved, indexed): (HashSet<Vec<u8>>, HashSet<Vec<u8>>) =
+            redis::pipe().hkeys(&records).hkeys(indexed).query(&mut *self.connection()?)?;
+        let different: Vec<_> = saved.symmetric_difference(&indexed).collect();
+        for ids in different.chunks(BATCH) {
+            for (id, saved) in ids.iter().zip(self.get_fields(&records, ids, BATCH)?) {
+                let Some(saved) = saved else {
+                    self.run::<()>(&REINDEX, user_id, &[id])?;
+                    continue;
+                };
+                let entry = PackedEntry::new(&decode(&saved)?);
+                let [created_at, words, sketch] = entry.args();
+                self.run::<()>(&REINDEX, user_id, &[id, &saved, created_at, words, sketch])?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The numbers of the memories with a word, and how often it occurs there.
+type Postings = Vec<(i64, u32)>;
+
+/// What the scripts need to index a record.
+struct PackedEntry {
+    created_at: [u8; 8],
+    /// The key and count of each word, starting with the empty one.
+    words: Vec<u8>,
+    /// Empty when there is none.
+    sketch: Vec<u8>,
+}
+
+impl PackedEntry {
+    fn new(record: &Record) -> Self {
+        let Entry { scope, words, word_count, sketch } = Entry::new(record);
+        let words = [(scope, word_count)].into_iter().chain(words);
+        Self {
+            created_at: record.created_at.timestamp_micros().to_be_bytes(),
+            words: words
+                .flat_map(|(key, count)| key.to_be_bytes().into_iter().chain(count.to_be_bytes()))
+                .collect(),
+            sketch: sketch.unwrap_or_default(),
+        }
+    }
+
+    fn args(&self) -> [&[u8]; 3] {
+        [&self.created_at, &self.words, &self.sketch]
+    }
 }
 
 impl Store for RedisStore {
@@ -275,6 +503,7 @@ impl Store for RedisStore {
         let saved = encode(record)?;
         let created_at = record.created_at.timestamp_micros().to_string();
         let expires_at = score(record.expires_at);
+        let entry = PackedEntry::new(record);
         let mut args = vec![
             record.id.as_bytes(),
             &saved,
@@ -282,6 +511,7 @@ impl Store for RedisStore {
             expires_at.as_bytes(),
             record.user_id.as_bytes(),
         ];
+        args.extend(entry.args());
         args.extend(record.agent_id.as_deref().map(str::as_bytes));
         self.run(&INSERT, &record.user_id, &args)
     }
@@ -296,17 +526,9 @@ impl Store for RedisStore {
         let args = with_agent(vec![limit.as_bytes(), now.as_bytes()], scope);
         let ids: Vec<Vec<u8>> = self.run(&RECENT_IDS, &scope.user_id, &args)?;
         let [records, ..] = self.keys(&scope.user_id);
-        let mut connection = self.connection()?;
-        let mut found = Vec::with_capacity(ids.len());
-        for ids in ids.chunks(BATCH) {
-            // A memory forgotten since the ids were read is missing here.
-            let saved: Vec<Option<Vec<u8>>> =
-                redis::cmd("HMGET").arg(&records).arg(ids).query(&mut *connection)?;
-            for saved in saved.into_iter().flatten() {
-                found.push(decode(&saved)?);
-            }
-        }
-        Ok(found)
+        let saved = self.get_fields(&records, &ids, BATCH)?;
+        // A memory forgotten since the ids were read is missing here.
+        saved.iter().flatten().map(|saved| decode(saved)).collect()
     }
 
     fn history(&self, id: &str, scope: &Scope) -> Result<Vec<Record>> {
@@ -329,6 +551,9 @@ impl Store for RedisStore {
                 None => None,
                 Some(old) => Some((format!("{id}:{}", old.version), encode(old)?)),
             };
+            // The embedding can change even if the text stays the same.
+            let entry = changes.text.is_some().then(|| PackedEntry::new(&current));
+            args.extend(entry.as_ref().map_or([&[][..]; 3], PackedEntry::args));
             if let Some((field, old)) = &old {
                 args.extend([field.as_bytes(), old]);
             }
@@ -380,6 +605,73 @@ impl Store for RedisStore {
             name: optional_text(&saved, "name"),
             dimensions: number(&saved, "dimensions")?,
         })
+    }
+
+    fn search(
+        &self,
+        scope: &Scope,
+        query: &str,
+        embedding: Option<&[f32]>,
+        limit: usize,
+    ) -> Result<Vec<SearchResult>> {
+        let mut words = vec![String::new()];
+        words.extend(query_words(query));
+        let (complete, mut hits) = self.look_up(scope, &words)?;
+        if !complete {
+            self.catch_up(&scope.user_id)?;
+            (_, hits) = self.look_up(scope, &words)?;
+        }
+
+        let [records, .., members_key, sketches, _, _] = self.keys(&scope.user_id);
+        let everything = hits.remove(0);
+        let records_in_scope = everything.len();
+        let words_in_scope = everything.iter().map(|&(_, words)| u64::from(words)).sum();
+        // A search by words needs only the memories that have one of them.
+        let wanted: BTreeSet<i64> = match embedding {
+            None => hits.iter().flatten().map(|&(number, _)| number).collect(),
+            Some(_) => everything.iter().map(|&(number, _)| number).collect(),
+        };
+        let fields: Vec<_> = wanted.iter().map(|&number| (number as u32).to_be_bytes()).collect();
+        let fields: Vec<_> = fields.iter().map(|field| &field[..]).collect();
+        let sketch = QuerySketch::new(embedding);
+        let theirs = if sketch.sketch.is_some() {
+            self.get_fields(&sketches, &fields, INDEX_BATCH)?
+        } else {
+            vec![None; fields.len()]
+        };
+        let mut ids = HashMap::with_capacity(fields.len());
+        let mut members = Vec::with_capacity(fields.len());
+        let saved = self.get_fields(&members_key, &fields, INDEX_BATCH)?;
+        for ((number, saved), theirs) in wanted.into_iter().zip(saved).zip(theirs) {
+            // A memory forgotten since the look-up is missing here.
+            let Some(saved) = saved else { continue };
+            let member = saved.split_first_chunk().and_then(|(created_at, rest)| {
+                let (words, id) = rest.split_first_chunk()?;
+                Some((i64::from_be_bytes(*created_at), u32::from_be_bytes(*words), id))
+            });
+            let (created_at, words, id) = member.ok_or_else(|| unreadable("index"))?;
+            ids.insert(number, String::from_utf8(id.to_vec()).map_err(Error::storage)?);
+            let similarity = sketch.similarity(theirs.as_deref());
+            members.push(Member { number, created_at, words, similarity });
+        }
+        let mut shortlist = Shortlist::with_totals(members, records_in_scope, words_in_scope);
+        for hits in &hits {
+            shortlist.add_word(hits);
+        }
+        let candidates = shortlist.best(index::candidates(limit, embedding), embedding.is_some());
+
+        let names: Vec<_> = candidates.iter().filter_map(|found| ids.get(&found.number)).collect();
+        let mut found = HashMap::new();
+        for saved in self.get_fields(&records, &names, BATCH)?.iter().flatten() {
+            let record = decode(saved)?;
+            // Another agent may have taken over the id since the look-up, and the
+            // memory may have expired.
+            let in_scope = record.agent_id.is_none() || record.agent_id == scope.agent_id;
+            if in_scope && !record.is_expired(Utc::now()) {
+                found.insert(record.id.clone(), record);
+            }
+        }
+        Ok(index::rank_found(candidates, found, &ids, embedding, limit))
     }
 }
 

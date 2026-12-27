@@ -184,6 +184,7 @@ backends!(in_memory, sqlite, postgres_server, mysql_server, mariadb_server, redi
     search_uses_words_and_meaning,
     search_equals_ranking_every_record,
     search_by_meaning_finds_a_small_user_in_a_crowd,
+    search_uses_a_new_embedding_of_the_same_text,
     forgetting_in_bulk,
     expired_memories_are_hidden_until_they_are_deleted,
     expiry_can_change,
@@ -431,6 +432,26 @@ fn search_by_meaning_finds_a_small_user_in_a_crowd(store: Arc<dyn Store>) {
     assert_eq!(search("small", 10), ["small0", "small1", "small2", "small3", "small4", "small5"]);
     assert_eq!(search("crowd", 3)[0], "best");
     assert_eq!(search("crowd", 3).len(), 3);
+}
+
+/// An application may embed the same text again, for example with a title added.
+fn search_uses_a_new_embedding_of_the_same_text(store: Arc<dyn Store>) {
+    let scope = Scope::user("u1");
+    let mut ids = Vec::new();
+    for i in 0..300 {
+        let mut record = Memory::in_memory().add("x", &scope, Metadata::new()).unwrap();
+        record.embedding = Some((0..256).map(|j| if j <= i % 9 { -1.0 } else { 1.0 }).collect());
+        if i == 0 {
+            record.embedding = Some(vec![-1.0; 256]);
+        }
+        store.insert(&record).unwrap();
+        ids.push(record.id);
+    }
+    let text = Some(NewText { text: "x".into(), source: None, embedding: Some(vec![1.0; 256]) });
+    let changes = Changes { updated_at: Utc::now(), text, metadata: None, expires_at: None };
+    assert_eq!(store.update(&ids[0], &scope, &changes).unwrap().unwrap().version, 1);
+    let found = store.search(&scope, "y", Some(&[1.0; 256]), 1).unwrap();
+    assert_eq!(found[0].record.id, ids[0]);
 }
 
 fn forgetting_in_bulk(store: Arc<dyn Store>) {

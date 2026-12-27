@@ -1,4 +1,4 @@
-//! What the SQL stores save next to each record so that a search does not have to
+//! What the stores save next to each record so that a search does not have to
 //! read them all.
 //!
 //! **Words.** For each word of a text, the stores save a number made from the
@@ -12,7 +12,14 @@
 //! compares the best [`candidates`] by their full embeddings. In a scope with no
 //! more records than that, the result is exact.
 
+#[cfg(any(feature = "mongodb", feature = "redis"))]
+use std::collections::HashMap;
+
+#[cfg(any(feature = "mongodb", feature = "redis"))]
+use crate::ranking::count_words;
 use crate::ranking::{Bm25, combine, cosine};
+#[cfg(any(feature = "mongodb", feature = "redis"))]
+use crate::{Record, Scope, SearchResult};
 
 /// Shorter embeddings are quick to compare in full, and their sketches say little.
 /// Longer ones than any model makes today would not fit in a database index.
@@ -89,6 +96,60 @@ fn differing_bits(a: &[u8], b: &[u8]) -> u32 {
         + a_rest.iter().zip(b_rest).map(|(a, b)| (a ^ b).count_ones()).sum::<u32>()
 }
 
+/// What a store without tables saves with a record.
+#[cfg(any(feature = "mongodb", feature = "redis"))]
+pub(super) struct Entry {
+    /// The key of the empty word, which every record in the same scope has.
+    pub scope: i64,
+    /// The key of each word, and how often it occurs.
+    pub words: Vec<(i64, u32)>,
+    pub word_count: u32,
+    pub sketch: Option<Vec<u8>>,
+}
+
+#[cfg(any(feature = "mongodb", feature = "redis"))]
+impl Entry {
+    pub fn new(record: &Record) -> Self {
+        let key = |word: &str| word_key(&record.user_id, record.agent_id.as_deref(), word);
+        let (counts, word_count) = count_words(&record.text);
+        Self {
+            scope: key(""),
+            words: counts.iter().map(|(word, &count)| (key(word), count)).collect(),
+            word_count,
+            sketch: record.embedding.as_deref().and_then(sketch),
+        }
+    }
+}
+
+/// The keys to look up for a word: that of shared records, and that of the agent's.
+#[cfg(any(feature = "mongodb", feature = "redis"))]
+pub(super) fn scope_keys(scope: &Scope, word: &str) -> Vec<i64> {
+    let mut keys = vec![word_key(&scope.user_id, None, word)];
+    keys.extend(scope.agent_id.as_deref().map(|id| word_key(&scope.user_id, Some(id), word)));
+    keys
+}
+
+/// Finishes a search in a store that reads whole records. Those that are gone by
+/// now are missing from `records`.
+#[cfg(any(feature = "mongodb", feature = "redis"))]
+pub(super) fn rank_found(
+    candidates: Vec<Candidate>,
+    mut records: HashMap<String, Record>,
+    ids: &HashMap<i64, String>,
+    embedding: Option<&[f32]>,
+    limit: usize,
+) -> Vec<SearchResult> {
+    let candidates = candidates.into_iter().filter_map(|candidate| {
+        let record = records.get(ids.get(&candidate.number)?)?;
+        let theirs = embedding.and_then(|_| record.embedding.clone());
+        Some((candidate, theirs))
+    });
+    let ranked = rank_candidates(candidates.collect(), embedding, limit);
+    let result =
+        |(number, score)| Some(SearchResult { record: records.remove(ids.get(&number)?)?, score });
+    ranked.into_iter().filter_map(result).collect()
+}
+
 /// One record in the scope of a search. The number stands for its id.
 pub(super) struct Member {
     pub number: i64,
@@ -113,10 +174,17 @@ pub(super) struct Candidate {
 }
 
 impl Shortlist {
-    pub fn new(mut members: Vec<Member>) -> Self {
-        members.sort_unstable_by_key(|member| member.number);
+    pub fn new(members: Vec<Member>) -> Self {
         let words = members.iter().map(|member| u64::from(member.words)).sum();
-        let bm25 = Bm25::new(members.len(), words);
+        let records = members.len();
+        Self::with_totals(members, records, words)
+    }
+
+    /// For a search by words alone, `members` can leave out records that have none
+    /// of them, as long as the totals are for the whole scope.
+    pub fn with_totals(mut members: Vec<Member>, records: usize, words: u64) -> Self {
+        members.sort_unstable_by_key(|member| member.number);
+        let bm25 = Bm25::new(records, words);
         Self { keyword: vec![0.0; members.len()], members, bm25 }
     }
 

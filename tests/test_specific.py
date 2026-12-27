@@ -5,6 +5,7 @@ import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -280,10 +281,74 @@ def test_redis_forgetting_leaves_no_keys_behind(redis_keys):
     store = f"{{{prefix}}}:"
     kept = store + "user:u2:"
     assert set(client.scan_iter(f"{store}*")) == {
-        key.encode() for key in (kept + "records", kept + "index", kept + "history", store + "ids")
+        key.encode()
+        for key in (
+            kept + "records",
+            kept + "index",
+            kept + "history",
+            kept + "words",
+            kept + "members",
+            kept + "indexed",
+            store + "ids",
+        )
     }
     assert client.hlen(kept + "records") == client.hlen(kept + "history") == 1
+    assert client.hlen(kept + "indexed") == client.hlen(kept + "members") == 1
+    # One for each word of the current text, one for the memory itself, and the
+    # number for the next memory.
+    with Memory(RedisStore(url, key_prefix=prefix)) as memory:
+        (record,) = memory.recent(user_id="u2")
+    assert client.hlen(kept + "words") == len(set(record.text.split())) + 2
     assert client.scard(store + "ids") == 1
+
+
+@pytest.mark.parametrize("size", [0, 300])
+def test_redis_indexes_memories_from_before_the_index(redis_keys, size):
+    url, client, prefix = redis_keys
+    embedder = (lambda text: [float(len(text) + i) for i in range(size)]) if size else None
+    with Memory(RedisStore(url, key_prefix=prefix), embedder=embedder) as memory:
+        for i in range(250):
+            memory.add(f"dog {i}", user_id="u1", agent_id="a1" if i % 2 else None)
+        gone = memory.add("dog gone", user_id="u1")
+        soon = datetime.now(timezone.utc) + timedelta(seconds=2)
+        brief = memory.add("dog brief", user_id="u1", expires_at=soon)
+        expected = memory.search("dog 7", user_id="u1", agent_id="a1", limit=300)
+        user = f"{{{prefix}}}:user:u1:"
+        index = [user + key for key in ("words", "members", "sketches", "indexed", "ends")]
+        client.delete(*index)
+        assert memory.search("dog 7", user_id="u1", agent_id="a1", limit=300) == expected
+        assert client.hlen(user + "members") == 252
+        # An older memorbit does not know that it has to remove this too.
+        client.hdel(user + "records", gone.id)
+        found = memory.search("gone", user_id="u1", limit=300)
+        assert gone.id not in [result.record.id for result in found]
+        assert client.hlen(user + "members") == client.hlen(user + "indexed") == 251
+        time.sleep(max(0, (soon - datetime.now(timezone.utc)).total_seconds()))
+        found = memory.search("dog brief", user_id="u1", limit=300)
+        assert brief.id not in [result.record.id for result in found]
+        assert len(found) == 125
+
+
+def test_redis_index_stays_right_over_many_changes(redis_keys):
+    url, client, prefix = redis_keys
+    with Memory(RedisStore(url, key_prefix=prefix)) as memory:
+        # More than one block of 1,024 memories.
+        ids = [memory.add(f"dog {i} dog", user_id="u1").id for i in range(1100)]
+        for i in range(0, 1100, 3):
+            memory.update(ids[i], user_id="u1", text=f"cat {i}")
+        for i in range(1, 1100, 3):
+            assert memory.forget(ids[i], user_id="u1")
+
+        def found(query):
+            return {r.record.text for r in memory.search(query, user_id="u1", limit=2000)}
+
+        assert found("dog") == {f"dog {i} dog" for i in range(2, 1100, 3)}
+        assert found("cat") == {f"cat {i}" for i in range(0, 1100, 3)}
+        assert found("1090") == set()
+        assert found("1091") == {"dog 1091 dog"}
+        for i in (i for i in range(1100) if i % 3 != 1):
+            assert memory.forget(ids[i], user_id="u1")
+    assert list(client.scan_iter(f"{{{prefix}}}:*")) == []
 
 
 def test_redis_user_ids_cannot_reach_other_keys(redis_keys):
@@ -344,6 +409,62 @@ def test_mongodb_forgetting_leaves_no_old_versions_behind(mongodb_url):
     with pymongo.MongoClient(mongodb_url) as client:
         (kept,) = client.get_default_database().memorbit_records.find()
         assert (kept["user_id"], len(kept["history"])) == ("u2", 1)
+
+
+def test_mongodb_indexes_memories_from_before_the_index(mongodb_url):
+    import pymongo
+
+    def embedder(text):
+        return [float(len(text) + i) for i in range(300)]
+
+    with (
+        Memory(MongoDBStore(mongodb_url), embedder=embedder) as memory,
+        pymongo.MongoClient(mongodb_url) as client,
+    ):
+        for i in range(20):
+            memory.add(f"dog {i}", user_id="u1", agent_id="a1" if i % 2 else None)
+        soon = datetime.now(timezone.utc) + timedelta(seconds=2)
+        memory.add("dog brief", user_id="u1", expires_at=soon)
+        expected = memory.search("dog 7", user_id="u1", agent_id="a1", limit=30)
+        records = client.get_default_database().memorbit_records
+        fields = ("scope", "words", "word_count", "sketch", "found_until")
+        saved = list(records.find())
+        records.update_many({}, {"$unset": dict.fromkeys(fields, "")})
+        assert memory.search("dog 7", user_id="u1", agent_id="a1", limit=30) == expected
+        by_id = {doc["_id"]: doc for doc in records.find()}
+        for doc in saved:
+            assert doc["scope"] == by_id[doc["_id"]]["scope"]
+            assert doc["sketch"] == by_id[doc["_id"]]["sketch"]
+            assert sorted(w["key"] for w in doc["words"]) == sorted(
+                w["key"] for w in by_id[doc["_id"]]["words"]
+            )
+        time.sleep(max(0, (soon - datetime.now(timezone.utc)).total_seconds()))
+        assert len(memory.search("dog brief", user_id="u1", agent_id="a1", limit=30)) == 20
+
+
+def test_mongodb_searches_do_not_read_every_memory(mongodb_url):
+    import pymongo
+
+    with (
+        Memory(MongoDBStore(mongodb_url)) as memory,
+        pymongo.MongoClient(mongodb_url) as client,
+    ):
+        for i in range(50):
+            memory.add(f"dog {i}", user_id="u1")
+        database = client.get_default_database()
+        database.command("profile", 2)
+        assert len(memory.search("dog 7", user_id="u1", limit=3)) == 3
+        database.command("profile", 0)
+        read = [
+            entry["docsExamined"]
+            for entry in database["system.profile"].find({"ns": f"{database.name}.memorbit_records"})
+        ]
+        assert sum(read) == 3
+
+
+def test_mongodb_without_the_index_says_so(mongodb_url):
+    with pytest.raises(StorageError, match="create_index"):
+        MongoDBStore(mongodb_url, create_index=False)
 
 
 def test_mongodb_keeps_metadata_changed_during_a_text_update(mongodb_url):

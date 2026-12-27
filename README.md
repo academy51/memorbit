@@ -511,6 +511,10 @@ service such as Amazon RDS or PlanetScale.
 - Set `maxmemory-policy noeviction`. Other policies may delete memories without
   an error when the server is full.
 
+The index for searches is in that memory too. For 10,000 short memories it took
+6 MB, next to 5 MB for the memories, or 9 MB next to 73 MB with vectors of 1,536
+numbers.
+
 Use a `rediss://` URL to encrypt the connection and check the server, and
 `ssl_root_cert` to trust your own certificate authority. Give each store on one
 server its own `key_prefix`. On a cluster, each store stays on one node. This was
@@ -522,6 +526,8 @@ tested on Redis 7.0 and Valkey 7.2, and not yet on a hosted service.
   URL it gives you.
 - A memory and all its old versions are one document, which MongoDB limits to
   16 MB. An update that would pass the limit raises an error and changes nothing.
+- If your app's database user may not create indexes, pass `create_index=False`, and
+  open the store once without it, as a user who may.
 - Encryption is set in the URL, for example `?tls=true&tlsCAFile=ca.pem`.
 
 This was tested on a single MongoDB 9.0 server, and not yet on Atlas or a
@@ -640,7 +646,11 @@ SQLite, Postgres, MySQL and MariaDB databases remember their version in a table
 called `memorbit_upgrades`. When a newer memorbit opens one, it makes the missing
 changes first and keeps your memories. Processes that start together take turns.
 The changes are quick, but the first search for each user afterwards indexes that
-user's memories, once. For 10,000 memories this took 0.4 to 2.4 seconds.
+user's memories, once. For 10,000 memories this took 0.4 to 3 seconds.
+
+Redis and MongoDB have no tables to change. Memories saved there before memorbit had
+an index are indexed the same way. Stop every process with the older version first,
+because it would change memories without changing the index.
 
 - Make a backup first. There is no way back to the older version: a memorbit that
   is older than the database refuses to open it.
@@ -680,14 +690,15 @@ let found = memory.search("Any peanuts in this?", &sam, 5)?;
 ## Limits today
 
 <!-- --8<-- [start:limits] -->
-- Redis, MongoDB and Python-written stores read all of a user's memories for each
-  search, except the ones for Elasticsearch and OpenSearch. The others use an index:
+- DynamoDB, Cosmos DB and Python-written stores read all of a user's memories for each
+  search, unless they bring their own. The others use an index. Elasticsearch and
+  OpenSearch use theirs, and these use one that memorbit makes:
 
-    | Time for one search, one user | SQLite | Postgres | MySQL | MariaDB | In memory |
-    | --- | --- | --- | --- | --- | --- |
-    | 10,000 memories, by words | 1 ms | 4 ms | 5 ms | 4 ms | 3 ms |
-    | 100,000 memories, by words | 13 ms | 54 ms | 34 ms | 22 ms | 68 ms |
-    | 10,000 memories, by meaning | 4 ms | 18 ms | 10 ms | 7 ms | 16 ms |
+    | Time for one search, one user | SQLite | Postgres | MySQL | MariaDB | Redis | MongoDB | In memory |
+    | --- | --- | --- | --- | --- | --- | --- | --- |
+    | 10,000 memories, by words | 1 ms | 4 ms | 5 ms | 4 ms | 1 ms | 14 ms | 3 ms |
+    | 100,000 memories, by words | 13 ms | 54 ms | 34 ms | 22 ms | 10 ms | 85 ms | 68 ms |
+    | 10,000 memories, by meaning | 4 ms | 18 ms | 10 ms | 7 ms | 25 ms | 42 ms | 16 ms |
 
     Measured on a machine with 4 cores and the database on it, with vectors of 1,536
     numbers and pgvector in Postgres. Without pgvector that took 31 ms.

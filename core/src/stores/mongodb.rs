@@ -1,15 +1,20 @@
+use std::collections::HashMap;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use mongodb::IndexModel;
 use mongodb::bson::spec::BinarySubtype;
-use mongodb::bson::{Binary, Bson, Document, doc};
+use mongodb::bson::{Binary, Bson, Document, RawDocument, RawDocumentBuf, doc};
 use mongodb::error::{ErrorKind, WriteFailure};
-use mongodb::options::ClientOptions;
-use mongodb::sync::{Client, Collection};
+use mongodb::options::{ClientOptions, Hint};
+use mongodb::sync::{Client, Collection, Database};
 
-use super::{pack, unpack};
-use crate::{Changes, EmbeddingModel, Error, Metadata, Record, Result, Revision, Scope, Store};
+use super::index::{Entry, Member, QuerySketch, Shortlist};
+use super::{index, pack, unpack};
+use crate::ranking::query_words;
+use crate::{
+    Changes, EmbeddingModel, Error, Metadata, Record, Result, Revision, Scope, SearchResult, Store,
+};
 
 // One document holds a memory with its replaced versions, in "history". MongoDB
 // changes one document as a single step on every kind of server, while
@@ -20,8 +25,15 @@ use crate::{Changes, EmbeddingModel, Error, Metadata, Record, Result, Revision, 
 //
 // "revision" goes up with every change, so that an update can tell whether the
 // document is still the one it was worked out from.
+//
+// "scope", "words", "word_count" and "sketch" are for searches. See index.rs.
 
 const DUPLICATE_KEY: i32 = 11000;
+const NAMESPACE_NOT_FOUND: i32 = 26;
+/// How many memories to index at once.
+const CATCH_UP_BATCH: usize = 200;
+/// How many small results to get at once. The server starts with only 101.
+const BATCH: u32 = 10_000;
 
 pub struct MongoOptions {
     pub max_connections: u32,
@@ -37,6 +49,7 @@ impl Default for MongoOptions {
 
 /// Keeps memories in MongoDB, including MongoDB Atlas.
 pub struct MongoStore {
+    database: Database,
     records: Collection<Document>,
     embedding: Collection<Document>,
 }
@@ -59,12 +72,17 @@ impl MongoStore {
         let store = Self {
             records: database.collection("memorbit_records"),
             embedding: database.collection("memorbit_embedding"),
+            database,
         };
+        let indexes = [recent_index(), expiry_index(), members_index(), words_index()];
         if options.create_index {
-            let keys = doc! { "user_id": 1, "agent_id": 1, "created_at": -1, "_id": -1 };
-            store.records.create_index(IndexModel::builder().keys(keys).build()).run()?;
-            let keys = doc! { "expires_at": 1 };
-            store.records.create_index(IndexModel::builder().keys(keys).build()).run()?;
+            let index = |keys| IndexModel::builder().keys(keys).build();
+            store.records.create_indexes(indexes.map(index)).run()?;
+        } else if !store.has_words_index()? {
+            return Err(Error::storage(
+                "the collection memorbit_records has no index for searches yet. Connect once \
+                 with create_index turned on, as a user who may create indexes",
+            ));
         }
         Ok(store)
     }
@@ -72,8 +90,138 @@ impl MongoStore {
     fn find_current(&self, id: &str, scope: &Scope) -> Result<Option<Document>> {
         let mut filter = visible(scope);
         filter.insert("_id", id);
-        Ok(self.records.find_one(filter).projection(doc! { "history": 0 }).run()?)
+        Ok(self.records.find_one(filter).projection(doc! { "history": 0, "words": 0 }).run()?)
     }
+
+    fn has_words_index(&self) -> Result<bool> {
+        let indexes = match self.records.list_indexes().run() {
+            // There is no collection yet.
+            Err(error) if has_code(&error, NAMESPACE_NOT_FOUND) => return Ok(false),
+            indexes => indexes?,
+        };
+        for index in indexes {
+            // Servers may return the ones as another type of number.
+            if index?.keys.keys().eq(words_index().keys()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Indexes what a memorbit from before there was an index has written.
+    fn catch_up(&self, user_id: &str) -> Result<()> {
+        let unindexed = doc! { "user_id": user_id, "scope": null };
+        let mut found = self.records.find(unindexed).projection(doc! { "history": 0 }).run()?;
+        loop {
+            let mut updates = Vec::new();
+            for document in found.by_ref().take(CATCH_UP_BATCH) {
+                let document = document?;
+                let revision = document.get_i64("revision").map_err(Error::storage)?;
+                let record = to_record(&document)?;
+                let mut fields = index_fields(&record);
+                fields.extend(expiry_fields(record.expires_at));
+                // If it changed in between, that change or the next search indexes it.
+                updates.push(doc! {
+                    "q": { "_id": &record.id, "revision": revision },
+                    "u": { "$set": fields },
+                });
+            }
+            if updates.is_empty() {
+                return Ok(());
+            }
+            // The driver's own way to send many updates at once needs MongoDB 8.
+            let command = doc! { "update": self.records.name(), "updates": updates };
+            let reply = self.database.run_command(command).run()?;
+            if let Ok([error, ..]) = reply.get_array("writeErrors").map(Vec::as_slice) {
+                return Err(Error::storage(format!("could not index the memories: {error}")));
+            }
+        }
+    }
+
+    /// Every memory in scope, with its sketch.
+    fn members(&self, scope: &Scope, sketch: &QuerySketch) -> Result<Numbered> {
+        let found = self
+            .records
+            .clone_with_type::<RawDocumentBuf>()
+            .find(all_in_scope(scope))
+            .projection(doc! { "created_at": 1, "word_count": 1, "sketch": 1 })
+            .hint(Hint::Keys(members_index()))
+            .batch_size(BATCH)
+            .run()?;
+        let mut members = Numbered::default();
+        for document in found {
+            let document = document?;
+            let theirs = document.get_binary("sketch").ok().map(|sketch| sketch.bytes);
+            members.number(&document, sketch.similarity(theirs))?;
+        }
+        Ok(members)
+    }
+
+    /// How many memories and words there are in scope.
+    fn totals(&self, scope: &Scope) -> Result<(usize, u64)> {
+        let group = doc! { "_id": null, "n": { "$sum": 1 }, "words": { "$sum": "$word_count" } };
+        let mut found = self
+            .records
+            .aggregate([doc! { "$match": all_in_scope(scope) }, doc! { "$group": group }])
+            .hint(Hint::Keys(members_index()))
+            .run()?;
+        let Some(totals) = found.next().transpose()? else { return Ok((0, 0)) };
+        let total = |name| match totals.get(name) {
+            Some(Bson::Int32(value)) => Ok(i64::from(*value)),
+            Some(Bson::Int64(value)) => Ok(*value),
+            _ => Err(unreadable(name)),
+        };
+        Ok((total("n")? as usize, total("words")? as u64))
+    }
+}
+
+/// Memories found by a search, which gives them numbers.
+#[derive(Default)]
+struct Numbered {
+    numbers: HashMap<String, i64>,
+    members: Vec<Member>,
+}
+
+impl Numbered {
+    /// Returns the memory's number. It gets one if it is new.
+    fn number(&mut self, document: &RawDocument, similarity: f64) -> Result<i64> {
+        let id = document.get_str("_id").map_err(Error::storage)?;
+        if let Some(&number) = self.numbers.get(id) {
+            return Ok(number);
+        }
+        let number = self.members.len() as i64;
+        self.members.push(Member {
+            number,
+            created_at: document.get_i64("created_at").map_err(Error::storage)?,
+            words: document.get_i64("word_count").map_err(Error::storage)? as u32,
+            similarity,
+        });
+        self.numbers.insert(id.to_owned(), number);
+        Ok(number)
+    }
+}
+
+/// For the newest memories first.
+fn recent_index() -> Document {
+    doc! { "user_id": 1, "agent_id": 1, "created_at": -1, "_id": -1 }
+}
+
+fn expiry_index() -> Document {
+    doc! { "expires_at": 1 }
+}
+
+/// Has all that a search needs to know about every memory in scope, so that MongoDB
+/// does not read the memories themselves.
+fn members_index() -> Document {
+    // The first three pick the memories, so that MongoDB passes over no others.
+    doc! {
+        "user_id": 1, "scope": 1, "found_until": 1,
+        "word_count": 1, "created_at": 1, "_id": 1, "sketch": 1,
+    }
+}
+
+fn words_index() -> Document {
+    doc! { "words.key": 1, "words.count": 1, "word_count": 1, "created_at": 1, "found_until": 1, "_id": 1 }
 }
 
 impl Store for MongoStore {
@@ -86,8 +234,9 @@ impl Store for MongoStore {
             "created_at": record.created_at.timestamp_micros(),
             "revision": 1_i64,
             "history": [],
-            "expires_at": micros(record.expires_at),
         });
+        document.extend(index_fields(record));
+        document.extend(expiry_fields(record.expires_at));
         self.records.insert_one(document).run()?;
         Ok(())
     }
@@ -102,7 +251,7 @@ impl Store for MongoStore {
         let found = self
             .records
             .find(visible(scope))
-            .projection(doc! { "history": 0 })
+            .projection(doc! { "history": 0, "words": 0 })
             .sort(doc! { "created_at": -1, "_id": -1 })
             .limit(limit)
             .run()?;
@@ -131,11 +280,16 @@ impl Store for MongoStore {
             let revision = document.get_i64("revision").map_err(Error::storage)?;
             let Revision { current, replaced } = to_record(&document)?.revise(changes);
             let mut fields = version_fields(&current)?;
-            fields.insert("expires_at", micros(current.expires_at));
-            let mut change = doc! { "$set": fields, "$inc": { "revision": 1_i64 } };
+            fields.extend(expiry_fields(current.expires_at));
+            let mut change = doc! { "$inc": { "revision": 1_i64 } };
+            // The embedding can change even if the text stays the same.
+            if changes.text.is_some() {
+                fields.extend(index_fields(&current));
+            }
             if let Some(old) = replaced {
                 change.insert("$push", doc! { "history": version_fields(&old)? });
             }
+            change.insert("$set", fields);
             let filter = doc! { "_id": id, "revision": revision };
             if self.records.update_one(filter, change).run()?.matched_count > 0 {
                 return Ok(Some(current));
@@ -181,6 +335,64 @@ impl Store for MongoStore {
             dimensions: u32::try_from(dimensions).map_err(Error::storage)?,
         })
     }
+
+    fn search(
+        &self,
+        scope: &Scope,
+        query: &str,
+        embedding: Option<&[f32]>,
+        limit: usize,
+    ) -> Result<Vec<SearchResult>> {
+        self.catch_up(&scope.user_id)?;
+        // A search by words needs only the memories that have one of them.
+        let (mut found, totals) = match embedding {
+            None => (Numbered::default(), Some(self.totals(scope)?)),
+            Some(_) => (self.members(scope, &QuerySketch::new(embedding))?, None),
+        };
+        let mut hits = Vec::new();
+        for word in query_words(query) {
+            // This returns what is in the index, without reading the memories.
+            let entries = self
+                .records
+                .clone_with_type::<RawDocumentBuf>()
+                .find(doc! { "words.key": { "$in": index::scope_keys(scope, &word) }, "found_until": not_expired() })
+                .hint(Hint::Keys(words_index()))
+                .return_key(true)
+                .batch_size(BATCH)
+                .run()?;
+            let mut of_word = Vec::new();
+            for entry in entries {
+                let entry = entry?;
+                let count = entry.get_i64("words.count").map_err(Error::storage)?;
+                of_word.push((found.number(&entry, 0.0)?, count as u32));
+            }
+            hits.push(of_word);
+        }
+        let Numbered { numbers, members } = found;
+        let mut shortlist = match totals {
+            None => Shortlist::new(members),
+            Some((records, words)) => Shortlist::with_totals(members, records, words),
+        };
+        for hits in &hits {
+            shortlist.add_word(hits);
+        }
+        let candidates = shortlist.best(index::candidates(limit, embedding), embedding.is_some());
+
+        let ids: HashMap<_, _> = numbers.into_iter().map(|(id, number)| (number, id)).collect();
+        let names: Vec<_> = candidates.iter().map(|found| &ids[&found.number]).collect();
+        let mut records = HashMap::new();
+        if !names.is_empty() {
+            let mut filter = visible(scope);
+            filter.insert("_id", doc! { "$in": names });
+            let found =
+                self.records.find(filter).projection(doc! { "history": 0, "words": 0 }).run()?;
+            for document in found {
+                let record = to_record(&document?)?;
+                records.insert(record.id.clone(), record);
+            }
+        }
+        Ok(index::rank_found(candidates, records, &ids, embedding, limit))
+    }
 }
 
 impl From<mongodb::error::Error> for Error {
@@ -189,11 +401,20 @@ impl From<mongodb::error::Error> for Error {
     }
 }
 
+fn has_code(error: &mongodb::error::Error, code: i32) -> bool {
+    matches!(error.kind.as_ref(), ErrorKind::Command(error) if error.code == code)
+}
+
 fn is_duplicate(error: &mongodb::error::Error) -> bool {
     matches!(
         error.kind.as_ref(),
         ErrorKind::Write(WriteFailure::WriteError(error)) if error.code == DUPLICATE_KEY
     )
+}
+
+/// The same memories as visible, in the form that the index for searches has.
+fn all_in_scope(scope: &Scope) -> Document {
+    doc! { "user_id": &scope.user_id, "scope": { "$in": index::scope_keys(scope, "") }, "found_until": not_expired() }
 }
 
 fn in_scope(scope: &Scope) -> Document {
@@ -208,6 +429,30 @@ fn visible(scope: &Scope) -> Document {
     let now = Utc::now().timestamp_micros();
     filter.insert("$or", vec![doc! { "expires_at": null }, doc! { "expires_at": { "$gt": now } }]);
     filter
+}
+
+/// An index cannot answer a question about null, so searches use the second field.
+fn expiry_fields(expires_at: Option<DateTime<Utc>>) -> Document {
+    let micros = micros(expires_at);
+    doc! { "expires_at": micros, "found_until": micros.unwrap_or(i64::MAX) }
+}
+
+/// Memories that have not expired, for "found_until".
+fn not_expired() -> Document {
+    doc! { "$gt": Utc::now().timestamp_micros() }
+}
+
+/// The fields for searches. They depend on the text and the embedding.
+fn index_fields(record: &Record) -> Document {
+    let Entry { scope, words, word_count, sketch } = Entry::new(record);
+    let words =
+        words.into_iter().map(|(key, count)| doc! { "key": key, "count": i64::from(count) });
+    doc! {
+        "scope": scope,
+        "words": words.collect::<Vec<_>>(),
+        "word_count": i64::from(word_count),
+        "sketch": sketch.map(|bytes| Binary { subtype: BinarySubtype::Generic, bytes }),
+    }
 }
 
 /// The fields that can differ between versions of one memory.
