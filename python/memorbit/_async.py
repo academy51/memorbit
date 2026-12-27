@@ -6,13 +6,14 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextvars import ContextVar, copy_context
 from inspect import isawaitable
-from typing import Any, TypeVar, cast
-
-from typing_extensions import ParamSpec, Self
+from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar, cast
 
 from ._core import Memory, Store
 from ._custom import CustomStore
 from ._models import Record, SearchResult
+
+if TYPE_CHECKING:  # Not a dependency, and typing has no Self before Python 3.11.
+    from typing_extensions import Self
 
 P = ParamSpec("P")
 T = TypeVar("T")

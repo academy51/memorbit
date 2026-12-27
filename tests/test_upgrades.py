@@ -62,9 +62,9 @@ def database(request, tmp_path):
             "sqlite", lambda: sqlite3.connect(path), lambda: SQLiteStore(path), old, iso
         )
     elif request.param == "postgres":
+        url = request.getfixturevalue("postgres_url")
         import psycopg
 
-        url = request.getfixturevalue("postgres_url")
         old = (ROOT / "core" / "src" / "stores" / "postgres.sql").read_text()
         yield Database(
             "postgres",

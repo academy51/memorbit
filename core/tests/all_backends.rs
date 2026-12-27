@@ -338,3 +338,16 @@ fn forgetting_in_bulk(store: Arc<dyn Store>) {
     assert_eq!(memory.forget_user("u1").unwrap(), 2);
     assert_eq!(memory.recent(&Scope::user("u2"), None).unwrap().len(), 1);
 }
+
+#[test]
+fn sqlite_files_can_be_opened_by_many_at_once() {
+    let folder = tempfile::tempdir().unwrap();
+    for round in 0..20 {
+        let path = folder.path().join(format!("{round}.db"));
+        std::thread::scope(|threads| {
+            for _ in 0..8 {
+                threads.spawn(|| SqliteStore::open(&path).unwrap());
+            }
+        });
+    }
+}
