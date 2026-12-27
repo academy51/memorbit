@@ -618,6 +618,22 @@ not yet on Azure itself.
 the same language as the originals, so use `PostgresStore` or `MySQLStore` with a user
 name and password. They were not tried yet.
 
+### Reports with Presto or Trino
+
+Presto and Trino run reports over other databases and store nothing themselves, so
+memorbit has no backend for them. Presto can't update or delete rows in Postgres at
+all, and Trino can't change two tables in one step, which keeping history needs. But
+both can report on the memories you keep in Postgres:
+
+```sql
+SELECT user_id, count(*) AS memories, max(created_at) AS newest
+FROM memorbit.public.memorbit_records GROUP BY user_id
+```
+
+Here `memorbit` is a catalog that uses the `postgresql` connector. Such queries see
+**every** user's memories, so give the catalog a read-only database user and limit who
+can use it. This was tried with Presto 0.300 and Trino 484 on Postgres 16.
+
 ### When a new version changes the tables
 
 SQLite, Postgres, MySQL and MariaDB databases remember their version in a table
