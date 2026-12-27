@@ -3,16 +3,14 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::types::Type;
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
-use super::{pack, unpack};
+use super::{pack, unpack, upgrades};
 use crate::{Changes, EmbeddingModel, Error, Metadata, Record, Result, Revision, Scope, Store};
 
 // Replaced versions live in their own table, so searches never read them, and
 // the foreign key deletes them together with their record.
-const SCHEMA: &str = "
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
+const TABLES: &str = "
 CREATE TABLE IF NOT EXISTS memorbit_records (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
@@ -46,6 +44,9 @@ CREATE TABLE IF NOT EXISTS memorbit_embedding (
     dimensions INTEGER NOT NULL
 );
 ";
+/// See upgrades.rs.
+const UPGRADES: [fn(&Transaction<'_>) -> rusqlite::Result<()>; 1] = [create_tables];
+
 const SELECT_CURRENT: &str = "
 SELECT id, user_id, agent_id, text, source, metadata, embedding, created_at, updated_at,
        version, valid_from, NULL AS valid_to
@@ -64,14 +65,63 @@ pub struct SqliteStore {
 
 impl SqliteStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let connection = Connection::open(path)?;
-        connection.execute_batch(SCHEMA)?;
+        let mut connection = Connection::open(path)?;
+        connection.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
+        if upgrades::needed(saved_version(&connection)?, UPGRADES.len())? {
+            upgrade(&mut connection)?;
+        }
         Ok(Self { connection: Mutex::new(connection) })
     }
 
     fn lock(&self) -> MutexGuard<'_, Connection> {
         self.connection.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+fn saved_version(connection: &Connection) -> Result<usize> {
+    if !has_column(connection, "memorbit_upgrades", "version")? {
+        return Ok(0);
+    }
+    let version = "SELECT coalesce(max(version), 0) FROM memorbit_upgrades";
+    let version: i64 = connection.query_row(version, [], |row| row.get(0))?;
+    usize::try_from(version).map_err(Error::storage)
+}
+
+fn upgrade(connection: &mut Connection) -> Result<()> {
+    // Another process may be upgrading too, so look again once it is our turn.
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let saved = saved_version(&transaction)?;
+    upgrades::needed(saved, UPGRADES.len())?;
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS memorbit_upgrades (
+            version INTEGER PRIMARY KEY, upgraded_at TEXT NOT NULL
+         )",
+    )?;
+    for (i, upgrade) in UPGRADES.iter().enumerate().skip(saved) {
+        upgrade(&transaction)?;
+        transaction.execute(
+            "INSERT INTO memorbit_upgrades (version, upgraded_at) VALUES (?1, ?2)",
+            params![i as i64 + 1, to_text(Utc::now())],
+        )?;
+    }
+    Ok(transaction.commit()?)
+}
+
+fn create_tables(transaction: &Transaction<'_>) -> rusqlite::Result<()> {
+    transaction.execute_batch(TABLES)?;
+    // The very first tables, from before versions were counted, had no source.
+    for table in ["memorbit_records", "memorbit_history"] {
+        if !has_column(transaction, table, "source")? {
+            transaction.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN source TEXT"))?;
+        }
+    }
+    Ok(())
+}
+
+fn has_column(connection: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
+    connection
+        .prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?
+        .exists(params![table, column])
 }
 
 impl Store for SqliteStore {

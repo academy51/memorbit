@@ -8,7 +8,7 @@ use mysql::{
     SslOpts, TxOpts, params,
 };
 
-use super::{pack, unpack};
+use super::{pack, unpack, upgrades};
 use crate::{Changes, EmbeddingModel, Error, Metadata, Record, Result, Revision, Scope, Store};
 
 // Replaced versions live in their own table, so searches never read them, and
@@ -21,7 +21,7 @@ use crate::{Changes, EmbeddingModel, Error, Metadata, Record, Result, Revision, 
 //
 // Metadata is LONGTEXT because MySQL's JSON type reorders keys and rounds large
 // numbers. Times are DATETIME in UTC because TIMESTAMP ends in 2038.
-const SCHEMA: [&str; 3] = [
+const TABLES: [&str; 3] = [
     "CREATE TABLE IF NOT EXISTS memorbit_records (
         id VARCHAR(255) NOT NULL PRIMARY KEY,
         user_id VARCHAR(255) NOT NULL,
@@ -55,6 +55,10 @@ const SCHEMA: [&str; 3] = [
         dimensions INTEGER UNSIGNED NOT NULL
     ) ENGINE = InnoDB CHARACTER SET utf8mb4 COLLATE COLLATION",
 ];
+/// See upgrades.rs. MySQL cannot undo a change to a table, so an upgrade that was
+/// cut short runs again from the start and has to pass over what is already there.
+const UPGRADES: [&[&str]; 1] = [&TABLES];
+
 const SELECT_CURRENT: &str = "
 SELECT id, user_id, agent_id, text, source, metadata, embedding, created_at,
        updated_at, version, valid_from, NULL AS valid_to
@@ -81,7 +85,8 @@ const MAX_ATTEMPTS: u32 = 10;
 
 pub struct MySqlOptions {
     pub max_connections: u32,
-    /// Turn off if the tables exist and the connecting user may not create tables.
+    /// Creates the tables, or upgrades them if they are from an older version. Turn
+    /// off if the connecting user may not do that.
     pub create_table: bool,
     /// A PEM file with a certificate authority to trust, besides the system's
     /// own. When set, the server's certificate and host name are checked. When
@@ -138,8 +143,12 @@ impl MySqlStore {
             }
             result => result?,
         };
-        if options.create_table {
-            create_tables(&mut connection)?;
+        let saved = saved_version(&mut connection)?;
+        if upgrades::needed(saved, UPGRADES.len())? {
+            if !options.create_table {
+                return Err(upgrades::not_allowed(saved, UPGRADES.len()));
+            }
+            upgrade(&mut connection)?;
         }
         drop(connection);
         Ok(Self { pool: Pool::new(builder)? })
@@ -150,13 +159,45 @@ impl MySqlStore {
     }
 }
 
-fn create_tables(connection: &mut Conn) -> Result<()> {
+fn saved_version(connection: &mut Conn) -> Result<usize> {
+    let table: Option<String> = connection.query_first(
+        "SELECT table_name FROM information_schema.tables
+         WHERE table_schema = DATABASE() AND table_name = 'memorbit_upgrades'",
+    )?;
+    if table.is_none() {
+        return Ok(0);
+    }
+    let version = "SELECT coalesce(max(version), 0) FROM memorbit_upgrades";
+    Ok(connection.query_first(version)?.unwrap_or(0))
+}
+
+fn upgrade(connection: &mut Conn) -> Result<()> {
+    // Processes that start together take turns, so look again once it is ours.
+    // Closing the connection, which happens next, also gives the lock back.
+    let lock = "SELECT GET_LOCK(CONCAT('memorbit ', MD5(DATABASE())), 600)";
+    if connection.query_first::<Option<u8>, _>(lock)?.flatten() != Some(1) {
+        return Err(Error::storage("another process is still upgrading this database"));
+    }
+    let saved = saved_version(connection)?;
+    upgrades::needed(saved, UPGRADES.len())?;
     let version: String = connection.query_first("SELECT VERSION()")?.unwrap_or_default();
     let collation =
         if version.contains("MariaDB") { "utf8mb4_nopad_bin" } else { "utf8mb4_0900_bin" };
-    for table in SCHEMA {
-        let table = table.replace("COLLATION", collation);
-        retry(|| Ok(connection.query_drop(&table)?))?;
+    connection.query_drop(
+        "CREATE TABLE IF NOT EXISTS memorbit_upgrades (
+            version INTEGER NOT NULL PRIMARY KEY,
+            upgraded_at DATETIME(6) NOT NULL
+        ) ENGINE = InnoDB",
+    )?;
+    for (i, statements) in UPGRADES.iter().enumerate().skip(saved) {
+        for statement in *statements {
+            let statement = statement.replace("COLLATION", collation);
+            retry(|| Ok(connection.query_drop(&statement)?))?;
+        }
+        connection.exec_drop(
+            "INSERT INTO memorbit_upgrades (version, upgraded_at) VALUES (?, UTC_TIMESTAMP(6))",
+            (i + 1,),
+        )?;
     }
     Ok(())
 }

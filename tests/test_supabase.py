@@ -31,9 +31,13 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON FUNCTIONS TO anon, authen
 """
 
 
-def test_first_migration_creates_the_tables_memorbit_expects():
-    schema = ROOT / "core" / "src" / "stores" / "postgres.sql"
-    assert MIGRATIONS[0].read_text() == schema.read_text()
+def test_migrations_make_the_same_tables_as_memorbit():
+    """Each SQL file that PostgresStore runs is also a migration, in the same order."""
+    ours = [
+        (ROOT / "core" / "src" / "stores" / name).read_text()
+        for name in ("postgres.sql", "postgres_upgrades.sql")
+    ]
+    assert [text for text in map(Path.read_text, MIGRATIONS) if text in ours] == ours
 
 
 @pytest.fixture(scope="module")

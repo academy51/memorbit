@@ -4,13 +4,17 @@ use std::time::Duration;
 use native_tls::{Certificate, TlsConnector};
 use postgres::config::SslMode;
 use postgres::types::{ToSql, Type};
-use postgres::{Config, Row};
+use postgres::{Client, Config, GenericClient, Row};
 use postgres_native_tls::MakeTlsConnector;
 use r2d2_postgres::{PostgresConnectionManager, r2d2};
 
+use super::upgrades;
 use crate::{Changes, EmbeddingModel, Error, Metadata, Record, Result, Revision, Scope, Store};
 
-const SCHEMA: &str = include_str!("postgres.sql");
+/// See upgrades.rs. Each entry ends by saving its version in memorbit_upgrades.
+/// Supabase projects run the same SQL from supabase/migrations.
+const UPGRADES: [&str; 1] =
+    [concat!(include_str!("postgres.sql"), include_str!("postgres_upgrades.sql"))];
 const SELECT_CURRENT: &str = "
 SELECT id, user_id, agent_id, text, source, metadata::text AS metadata, embedding,
        created_at, updated_at, version, valid_from, NULL::timestamptz AS valid_to
@@ -24,7 +28,8 @@ WHERE r.user_id = $1 AND (r.agent_id IS NULL OR r.agent_id = $2)";
 
 pub struct PostgresOptions {
     pub max_connections: u32,
-    /// Turn off if the table exists and the connecting role may not create tables.
+    /// Creates the tables, or upgrades them if they are from an older version. Turn
+    /// off if the connecting role may not do that.
     pub create_table: bool,
     /// A PEM file with the certificate authority to trust. When set, the server's
     /// certificate and host name are checked. When not, the connection is
@@ -68,13 +73,12 @@ impl PostgresStore {
         // Connect once outside the pool: the pool would hide a wrong password
         // behind a timeout.
         let mut client = config.connect(tls.clone())?;
-        if options.create_table {
-            let mut transaction = client.transaction()?;
-            // Stops processes that start together from racing to create the tables.
-            transaction
-                .batch_execute("SELECT pg_advisory_xact_lock(hashtext('memorbit_records'))")?;
-            transaction.batch_execute(SCHEMA)?;
-            transaction.commit()?;
+        let saved = saved_version(&mut client)?;
+        if upgrades::needed(saved, UPGRADES.len())? {
+            if !options.create_table {
+                return Err(upgrades::not_allowed(saved, UPGRADES.len()));
+            }
+            upgrade(&mut client)?;
         }
         drop(client);
 
@@ -90,6 +94,28 @@ impl PostgresStore {
     fn run(&self, sql: &str, params: &[Param<'_>]) -> Result<Vec<Row>> {
         Ok(self.pool.get().map_err(Error::storage)?.query_typed(sql, params)?)
     }
+}
+
+fn saved_version(client: &mut impl GenericClient) -> Result<usize> {
+    let exists = "SELECT to_regclass('memorbit_upgrades') IS NOT NULL";
+    if !client.query_typed(exists, &[])?[0].try_get::<_, bool>(0)? {
+        return Ok(0);
+    }
+    let version = "SELECT coalesce(max(version), 0) FROM memorbit_upgrades";
+    let version: i32 = client.query_typed(version, &[])?[0].try_get(0)?;
+    usize::try_from(version).map_err(Error::storage)
+}
+
+fn upgrade(client: &mut Client) -> Result<()> {
+    let mut transaction = client.transaction()?;
+    // Processes that start together take turns, so look again once it is ours.
+    transaction.batch_execute("SELECT pg_advisory_xact_lock(hashtext('memorbit_records'))")?;
+    let saved = saved_version(&mut transaction)?;
+    upgrades::needed(saved, UPGRADES.len())?;
+    for upgrade in &UPGRADES[saved..] {
+        transaction.batch_execute(upgrade)?;
+    }
+    Ok(transaction.commit()?)
 }
 
 impl Store for PostgresStore {

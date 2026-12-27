@@ -4,9 +4,8 @@ Long-term memory for AI agents and chat agents. A Rust core with Python
 bindings. Start in memory, then move to SQLite, Postgres, MySQL, Redis or MongoDB
 by changing one line.
 
-> Early version. The API and the database tables may change between releases, and
-> there is no automatic upgrade yet, so do not keep your only copy of important
-> data in it.
+> Early version. The API may change between releases. Databases upgrade
+> themselves, but keep a backup of important data.
 
 ## Install
 
@@ -252,6 +251,19 @@ tested on Redis 7.0 and Valkey 7.2, and not yet on a hosted service.
 This was tested on a single MongoDB 9.0 server, and not yet on Atlas or a
 replica set.
 
+### When a new version changes the tables
+
+SQLite, Postgres, MySQL and MariaDB databases remember their version in a table
+called `memorbit_upgrades`. When a newer memorbit opens one, it makes the missing
+changes first and keeps your memories. Processes that start together take turns.
+
+- Make a backup first. There is no way back to the older version: a memorbit that
+  is older than the database refuses to open it.
+- If your app's database user may not change tables, pass `create_table=False`,
+  and open the store once without it, as a user who may, after each upgrade.
+- On Supabase with the extension, run the new files in
+  [supabase/migrations](https://github.com/academy51/memorbit/tree/main/supabase/migrations) instead.
+
 ### Your own database
 
 **In Python**, subclass `CustomStore`, implement its eight methods and pass it to
@@ -290,7 +302,6 @@ let found = memory.search("Any peanuts in this?", &sam, 5)?;
   expires old memories. You decide when a new fact replaces an old one, by
   calling `update`.
 - You can read one memory's history, but not search as of a past date.
-- There are no database migrations yet.
 - Calls are synchronous. Python threads can run at the same time as a call.
 
 ## Tests

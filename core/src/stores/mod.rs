@@ -11,6 +11,8 @@ mod postgres;
 mod redis;
 #[cfg(feature = "sqlite")]
 mod sqlite;
+#[cfg(any(feature = "mysql", feature = "postgres", feature = "sqlite"))]
+mod upgrades;
 
 pub use in_memory::InMemoryStore;
 #[cfg(feature = "mongodb")]

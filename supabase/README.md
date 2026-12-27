@@ -1,6 +1,6 @@
 # memorbit on Supabase
 
-Two migrations that let your app's signed-in users read, search and delete their
+Migrations that let your app's signed-in users read, search and delete their
 own memories straight from the browser or phone, while your server adds and
 changes them through memorbit.
 
@@ -12,6 +12,7 @@ your project's connection string is enough, and nobody else can read the tables.
 1. Copy the files in [migrations](migrations) into your project's
    `supabase/migrations` folder and run `supabase db push`, or run them in order
    in the SQL editor. If memorbit has already created its tables, that's fine.
+   After upgrading memorbit, do the same with any new files.
 2. On your server, connect with the string from your project's Connect dialog.
    Use the id of the signed-in user, from a token your server has checked:
 

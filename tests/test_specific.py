@@ -121,7 +121,7 @@ def test_supabase_public_role_cannot_read_memories(postgres_url):
             memory.update(added.id, user_id="u1", text="secret")
             schema = db.execute("SELECT current_schema()").fetchone()[0]
             db.execute(f"GRANT USAGE ON SCHEMA {schema} TO anon")
-            for table in ("memorbit_records", "memorbit_history"):
+            for table in ("memorbit_records", "memorbit_history", "memorbit_upgrades"):
                 db.execute(f"GRANT ALL ON {table} TO anon")
                 assert db.execute(f"SELECT count(*) FROM {table}").fetchone() == (1,)
                 db.execute("SET ROLE anon")

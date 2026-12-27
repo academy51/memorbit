@@ -29,15 +29,20 @@ class InMemoryStore(Store):
     def __new__(cls) -> Self: ...
 
 class SQLiteStore(Store):
-    """Keeps memories in one SQLite file. Safe to share between threads."""
+    """Keeps memories in one SQLite file. Safe to share between threads.
+
+    Creates the tables, or upgrades them if they are from an older version.
+    """
 
     def __new__(cls, path: str | PathLike[str]) -> Self: ...
 
 class PostgresStore(Store):
     """Keeps memories in Postgres, including hosted Postgres such as Supabase.
 
-    Pass create_table=False if the table exists and the role may not create
-    tables. Pass ssl_root_cert, a PEM file, to check the server's certificate.
+    Creates the tables, or upgrades them if they are from an older version. Pass
+    create_table=False if the role may not do that; tables that need an upgrade
+    are then an error. Pass ssl_root_cert, a PEM file, to check the server's
+    certificate.
     """
 
     def __new__(
@@ -53,9 +58,10 @@ class MySQLStore(Store):
     """Keeps memories in MySQL 8.0.17 or newer, or in MariaDB.
 
     The url looks like mysql://user:password@host:3306/database. Ids can have up
-    to 255 characters. Pass create_table=False if the tables exist and the user
-    may not create tables. Pass ssl_root_cert, a PEM file, to check the server's
-    certificate.
+    to 255 characters. Creates the tables, or upgrades them if they are from an
+    older version. Pass create_table=False if the user may not do that; tables
+    that need an upgrade are then an error. Pass ssl_root_cert, a PEM file, to
+    check the server's certificate.
     """
 
     def __new__(
