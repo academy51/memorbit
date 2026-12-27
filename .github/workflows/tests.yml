@@ -61,7 +61,7 @@ jobs:
     timeout-minutes: 30
     services:
       postgres:
-        image: postgres:16
+        image: pgvector/pgvector:pg16
         env:
           POSTGRES_PASSWORD: postgres
         ports: ["5432:5432"]
@@ -77,8 +77,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
-      # Supabase has a public role called anon. One test checks what it can read.
-      - run: psql "$MEMORBIT_TEST_POSTGRES" -c "CREATE ROLE anon NOLOGIN"
+      # Supabase has these roles for visitors and signed-in users.
+      - run: psql "$MEMORBIT_TEST_POSTGRES" -c "CREATE ROLE anon NOLOGIN" -c "CREATE ROLE authenticated NOLOGIN"
       - run: cargo test --locked -p memorbit
       - run: pip install pytest "psycopg[binary]" .
       - run: python -m pytest -rs

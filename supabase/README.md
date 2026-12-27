@@ -1,0 +1,52 @@
+# memorbit on Supabase
+
+Two migrations that let your app's signed-in users read, search and delete their
+own memories straight from the browser or phone, while your server adds and
+changes them through memorbit.
+
+You don't need them if only your server touches memories. `PostgresStore` with
+your project's connection string is enough, and nobody else can read the tables.
+
+## Set up
+
+1. Copy the files in [migrations](migrations) into your project's
+   `supabase/migrations` folder and run `supabase db push`, or run them in order
+   in the SQL editor. If memorbit has already created its tables, that's fine.
+2. On your server, connect with the string from your project's Connect dialog.
+   Use the id of the signed-in user, from a token your server has checked:
+
+   ```python
+   memory = Memory(PostgresStore(url, create_table=False), embedder=my_embed)
+   memory.add("Allergic to peanuts", user_id=user.id)
+   ```
+
+3. In your app, search with the Supabase client:
+
+   ```js
+   const { data } = await supabase.rpc("memorbit_search", {
+     query: "Any peanuts in this?",
+     query_embedding: vector, // optional, from the same embedding model
+     agent: "support",        // optional
+     max_results: 5,          // optional
+   });
+   ```
+
+## What users can do
+
+| | Their own memories | Other people's |
+| --- | --- | --- |
+| Read, search, see history | yes | no |
+| Delete | yes, with the history | no |
+| Add or change | only through your server | no |
+
+- Visitors who are not signed in can do nothing.
+- Deleting a user from Supabase Auth deletes their memories.
+- Agents are a filter, not a barrier. Users can read the memories of all their own
+  agents, including any original messages you chose to keep.
+- This search ranks a little differently from memorbit's own, so scores from the
+  two cannot be compared. It understands English word endings.
+- Search compares the query with each of the user's memories, which is exact. With
+  10,000 memories of 1,536 numbers each it took about 120 ms on a small machine.
+
+Tested on Postgres 16 with pgvector and a copy of Supabase's roles and sign-in
+function, not yet on a real Supabase project.

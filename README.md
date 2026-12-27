@@ -139,8 +139,11 @@ Connect dialog to `PostgresStore`.
   identity, download the certificate from your database settings and pass
   `ssl_root_cert="path/to/certificate.crt"`.
 
-This was tested on plain Postgres 16 with an `anon` role added, and not yet on a
-real Supabase project or through a pooler.
+To let signed-in users read and search their own memories from your app, add the
+[Supabase extension](https://github.com/academy51/memorbit/blob/main/supabase/README.md).
+
+This was tested on Postgres 16 set up like Supabase, and not yet on a real
+Supabase project or through a pooler.
 
 ### Your own database
 
