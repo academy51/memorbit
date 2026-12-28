@@ -136,6 +136,22 @@ for (const [name, open] of Object.entries(backends)) {
       assert.equal((await memory.history(old.id, sam)).length, 2);
     });
 
+    test("a search as of a past date finds what was known then", async () => {
+      const sam = user();
+      const old = await memory.add("Works at Acme", sam);
+      await sleep(5); // Dates have no microseconds.
+      const current = await memory.update(old.id, { ...sam, text: "Works at Globex" });
+      assert(current);
+      const then = async (query: string, asOf: Date) =>
+        (await memory.search(query, { ...sam, asOf })).map((found) => found.record);
+      assert.deepEqual(await then("works", old.createdAt), [{ ...old, validTo: current.validFrom }]);
+      assert.deepEqual(await then("works", current.validFrom), [current]);
+      assert.deepEqual(await then("Acme", current.validFrom), []);
+      assert.deepEqual(await then("works", new Date(old.createdAt.getTime() - 1)), []);
+      await memory.forget(old.id, sam);
+      assert.deepEqual(await then("works", old.createdAt), []);
+    });
+
     test("forgetting deletes for good", async () => {
       const sam = user();
       const agent = { ...sam, agentId: "support" };

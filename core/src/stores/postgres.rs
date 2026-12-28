@@ -1,19 +1,21 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use native_tls::{Certificate, TlsConnector};
 use postgres::config::SslMode;
-use postgres::types::{ToSql, Type};
+use postgres::types::{FromSql, ToSql, Type};
 use postgres::{Client, Config, GenericClient, Row};
 use postgres_native_tls::MakeTlsConnector;
 use r2d2_postgres::{PostgresConnectionManager, r2d2};
 
-use super::index::{self, INDEXED};
+use super::index::{self, INDEXED, Member, Past, QuerySketch, Shortlist};
 use super::upgrades;
 use crate::ranking::{self, count_words, query_words};
 use crate::{
-    Changes, EmbeddingModel, Error, Metadata, Record, Result, Revision, Scope, SearchResult, Store,
+    BoxError, Changes, EmbeddingModel, Error, Metadata, Record, Result, Revision, Scope,
+    SearchResult, Store,
 };
 
 /// See upgrades.rs. Each entry ends by saving its version in memorbit_upgrades.
@@ -34,7 +36,8 @@ WHERE user_id = $1 AND (agent_id IS NULL OR agent_id = $2)";
 const LIVE: &str = "AND (expires_at IS NULL OR expires_at > now())";
 const SELECT_REPLACED: &str = "
 SELECT r.id, r.user_id, r.agent_id, h.text, h.source, h.metadata::text, h.embedding,
-       r.created_at, h.updated_at, h.version, h.valid_from, h.valid_to, NULL
+       r.created_at, h.updated_at, h.version, h.valid_from, h.valid_to,
+       NULL::timestamptz AS expires_at
 FROM memorbit_history h JOIN memorbit_records r ON r.id = h.id
 WHERE r.user_id = $1 AND (r.agent_id IS NULL OR r.agent_id = $2)";
 
@@ -504,6 +507,101 @@ impl Store for PostgresStore {
         results.sort_by(|a, b| b.score.total_cmp(&a.score));
         results.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         Ok(results)
+    }
+
+    /// Unlike `search`, this ranks here and not in the database, which has no words or
+    /// sketches of past texts.
+    fn search_as_of(
+        &self,
+        scope: &Scope,
+        query: &str,
+        embedding: Option<&[f32]>,
+        limit: usize,
+        as_of: DateTime<Utc>,
+    ) -> Result<Vec<SearchResult>> {
+        self.catch_up(&scope.user_id)?;
+        let words = query_words(query);
+        let keys: Vec<_> = words.iter().map(|w| index::word_key(&scope.user_id, None, w)).collect();
+        let in_scope = [(&scope.user_id as _, Type::TEXT), (&scope.agent_id as _, Type::TEXT)];
+        let [user, agent] = in_scope.clone();
+
+        let sketch = QuerySketch::new(embedding);
+        let (mut ids, mut numbers) = (HashMap::new(), HashMap::new());
+        let (mut members, mut hits) = (Vec::new(), vec![Vec::new(); words.len()]);
+        let rows = self.run(
+            &format!(
+                "SELECT id, created_at, word_count, CASE WHEN $4 THEN sketch END AS sketch,
+                     CASE WHEN words && $3 THEN ARRAY(
+                         SELECT cardinality(array_positions(words, word)) FROM unnest($3) AS word
+                     ) END AS counts
+                 FROM memorbit_records
+                 WHERE user_id = $1 AND (agent_id IS NULL OR agent_id = $2) {LIVE}
+                     AND created_at <= $5 AND word_count IS NOT NULL"
+            ),
+            &[
+                user.clone(),
+                agent.clone(),
+                (&keys, Type::INT8_ARRAY),
+                (&sketch.sketch.is_some(), Type::BOOL),
+                (&as_of, Type::TIMESTAMPTZ),
+            ],
+        )?;
+        for (number, row) in (0_i64..).zip(&rows) {
+            let id: &str = row.try_get("id")?;
+            ids.insert(number, id.to_owned());
+            numbers.insert(id, number);
+            let counts: Option<Vec<i32>> = row.try_get("counts")?;
+            for (hits, count) in hits.iter_mut().zip(counts.unwrap_or_default()) {
+                if count > 0 {
+                    hits.push((number, count.unsigned_abs()));
+                }
+            }
+            let theirs: Option<Bits> = row.try_get("sketch")?;
+            members.push(Member {
+                number,
+                created_at: row.try_get::<_, DateTime<Utc>>("created_at")?.timestamp_micros(),
+                words: row.try_get::<_, i32>("word_count")?.unsigned_abs(),
+                similarity: sketch.similarity(theirs.map(|bits| bits.0)),
+            });
+        }
+
+        let replaced = self.run(
+            &format!("{SELECT_REPLACED} AND h.valid_from <= $3 AND h.valid_to > $3"),
+            &[user.clone(), agent.clone(), (&as_of, Type::TIMESTAMPTZ)],
+        )?;
+        let replaced = replaced.iter().map(to_record).collect::<Result<Vec<_>>>()?.into_iter();
+        let replaced = replaced.filter_map(|r| Some((*numbers.get(r.id.as_str())?, r))).collect();
+        let past = Past::new(as_of, replaced, &mut members, &sketch);
+        let mut shortlist = Shortlist::new(members);
+        for (word, mut hits) in words.iter().zip(hits) {
+            hits.extend(past.hits(word));
+            shortlist.add_word(&hits);
+        }
+        let candidates = shortlist.best(index::candidates(limit, embedding), embedding.is_some());
+
+        let names: Vec<_> = candidates.iter().map(|c| &ids[&past.current(c.number)]).collect();
+        let rows = self.run(
+            &format!("{SELECT_CURRENT} {LIVE} AND id = ANY($3)"),
+            &[user, agent, (&names, Type::TEXT_ARRAY)],
+        )?;
+        let records = rows.iter().map(|row| to_record(row).map(|r| (r.id.clone(), r)));
+        let mut records: HashMap<_, _> = records.collect::<Result<_>>()?;
+        past.settle(self, scope, records.values_mut())?;
+        Ok(index::rank_found(candidates, records, &ids, &past, embedding, limit))
+    }
+}
+
+/// The bytes of a varbit. A sketch fills them, so there are no spare bits.
+struct Bits<'a>(&'a [u8]);
+
+impl<'a> FromSql<'a> for Bits<'a> {
+    fn from_sql(_: &Type, raw: &'a [u8]) -> Result<Self, BoxError> {
+        // The number of bits comes first.
+        Ok(Self(raw.get(4..).ok_or("a sketch is damaged")?))
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::VARBIT
     }
 }
 

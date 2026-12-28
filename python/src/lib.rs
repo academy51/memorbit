@@ -272,7 +272,7 @@ impl Memory {
             .collect()
     }
 
-    #[pyo3(signature = (query, *, user_id, agent_id=None, limit=5))]
+    #[pyo3(signature = (query, *, user_id, agent_id=None, limit=5, as_of=None))]
     fn search<'py>(
         &self,
         py: Python<'py>,
@@ -280,10 +280,15 @@ impl Memory {
         user_id: String,
         agent_id: Option<String>,
         limit: i64,
+        as_of: Option<DateTime<FixedOffset>>,
     ) -> PyResult<Vec<Bound<'py, PyAny>>> {
         let scope = Scope { user_id, agent_id };
         let limit = to_limit(limit);
-        let found = py.detach(|| self.inner.search(query, &scope, limit)).map_err(to_py_err)?;
+        let search = || match as_of {
+            None => self.inner.search(query, &scope, limit),
+            Some(as_of) => self.inner.search_as_of(query, &scope, limit, as_of.to_utc()),
+        };
+        let found = py.detach(search).map_err(to_py_err)?;
         let class = model(py, &SEARCH_RESULT, "SearchResult")?;
         found
             .into_iter()

@@ -10,7 +10,7 @@ use rusqlite::{
     TransactionBehavior, params,
 };
 
-use super::index::{INDEXED, Member, QuerySketch, Shortlist};
+use super::index::{INDEXED, Member, Past, QuerySketch, Shortlist};
 use super::{index, pack, unpack, upgrades};
 use crate::ranking::{count_words, query_words};
 use crate::{
@@ -106,7 +106,7 @@ const UPGRADES: [fn(&Transaction<'_>) -> rusqlite::Result<()>; 4] = [
 ];
 
 const SELECT_CURRENT: &str = "
-SELECT id, user_id, agent_id, text, source, metadata, embedding, created_at, updated_at,
+SELECT number, id, user_id, agent_id, text, source, metadata, embedding, created_at, updated_at,
        version, valid_from, NULL AS valid_to, expires_at
 FROM memorbit_records
 WHERE user_id = ?1 AND (agent_id IS NULL OR agent_id = ?2)";
@@ -114,8 +114,8 @@ WHERE user_id = ?1 AND (agent_id IS NULL OR agent_id = ?2)";
 /// close enough here.
 const LIVE: &str = "AND (expires_at IS NULL OR expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))";
 const SELECT_REPLACED: &str = "
-SELECT r.id, r.user_id, r.agent_id, h.text, h.source, h.metadata, h.embedding,
-       r.created_at, h.updated_at, h.version, h.valid_from, h.valid_to, NULL
+SELECT r.number, r.id, r.user_id, r.agent_id, h.text, h.source, h.metadata, h.embedding,
+       r.created_at, h.updated_at, h.version, h.valid_from, h.valid_to, NULL AS expires_at
 FROM memorbit_history h JOIN memorbit_records r ON r.id = h.id
 WHERE r.user_id = ?1 AND (r.agent_id IS NULL OR r.agent_id = ?2)";
 
@@ -137,6 +137,93 @@ impl SqliteStore {
 
     fn lock(&self) -> MutexGuard<'_, Connection> {
         self.connection.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Searches the present, or what was current at a time in the past.
+    fn search_at(
+        &self,
+        scope: &Scope,
+        query: &str,
+        embedding: Option<&[f32]>,
+        limit: usize,
+        as_of: Option<DateTime<Utc>>,
+    ) -> Result<Vec<SearchResult>> {
+        let mut connection = self.lock();
+        catch_up(&mut connection, &scope.user_id)?;
+        // One transaction, so that every step sees the same memories.
+        let connection = connection.transaction()?;
+        let keys = |word: &str| {
+            let key = |agent_id| index::word_key(&scope.user_id, agent_id, word);
+            // Without an agent both are the same.
+            [key(None), key(scope.agent_id.as_deref())]
+        };
+
+        let sketch = QuerySketch::new(embedding);
+        let [shared, own] = keys("");
+        let mut members = connection
+            .prepare_cached(
+                "SELECT number, created_at, words, sketch FROM memorbit_sketches
+                 WHERE scope IN (?1, ?2) AND number NOT IN (
+                     SELECT number FROM memorbit_records
+                     WHERE user_id = ?3 AND expires_at <= ?4 AND number IS NOT NULL
+                 )",
+            )?
+            .query_map(params![shared, own, scope.user_id, to_text(Utc::now())], |row| {
+                Ok(Member {
+                    number: row.get(0)?,
+                    created_at: row.get(1)?,
+                    words: row.get(2)?,
+                    similarity: sketch.similarity(row.get_ref(3)?.as_blob_or_null()?),
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        let past = match as_of {
+            None => Past::default(),
+            Some(as_of) => {
+                let replaced = connection
+                    .prepare_cached(&format!(
+                        "{SELECT_REPLACED} AND h.valid_from <= ?3 AND h.valid_to > ?3"
+                    ))?
+                    .query_map(params![scope.user_id, scope.agent_id, to_text(as_of)], |row| {
+                        Ok((row.get("number")?, to_record(row)?))
+                    })?
+                    .collect::<Result<_, _>>()?;
+                Past::new(as_of, replaced, &mut members, &sketch)
+            }
+        };
+        let mut shortlist = Shortlist::new(members);
+        for word in query_words(query) {
+            let mut hits: Vec<_> = connection
+                .prepare_cached("SELECT number, count FROM memorbit_words WHERE word IN (?1, ?2)")?
+                .query_map(keys(&word), |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+            hits.extend(past.hits(&word));
+            shortlist.add_word(&hits);
+        }
+        let count = index::candidates(limit, embedding);
+
+        let mut find: CachedStatement<'_> = connection
+            .prepare_cached("SELECT embedding FROM memorbit_records WHERE number = ?1")?;
+        let mut candidates = Vec::new();
+        for candidate in shortlist.best(count, embedding.is_some()) {
+            let mut theirs = past.embedding(candidate.number).map(<[f32]>::to_vec);
+            if embedding.is_some() && theirs.is_none() {
+                let read = |row: &Row<'_>| Ok(row.get_ref(0)?.as_blob_or_null()?.map(unpack));
+                theirs = find.query_row([candidate.number], read).optional()?.flatten();
+            }
+            candidates.push((candidate, theirs));
+        }
+
+        let mut get =
+            connection.prepare_cached(&format!("{SELECT_CURRENT} {LIVE} AND number = ?3"))?;
+        let mut results = Vec::new();
+        for (number, score) in index::rank_candidates(candidates, embedding, limit) {
+            let params = params![scope.user_id, scope.agent_id, past.current(number)];
+            let current = get.query_row(params, to_record).optional()?;
+            let record = current.and_then(|current| past.version(number, current));
+            results.extend(record.map(|record| SearchResult { record, score }));
+        }
+        Ok(results)
     }
 }
 
@@ -428,67 +515,18 @@ impl Store for SqliteStore {
         embedding: Option<&[f32]>,
         limit: usize,
     ) -> Result<Vec<SearchResult>> {
-        let mut connection = self.lock();
-        catch_up(&mut connection, &scope.user_id)?;
-        // One transaction, so that every step sees the same memories.
-        let connection = connection.transaction()?;
-        let keys = |word: &str| {
-            let key = |agent_id| index::word_key(&scope.user_id, agent_id, word);
-            // Without an agent both are the same.
-            [key(None), key(scope.agent_id.as_deref())]
-        };
+        self.search_at(scope, query, embedding, limit, None)
+    }
 
-        let sketch = QuerySketch::new(embedding);
-        let [shared, own] = keys("");
-        let members = connection
-            .prepare_cached(
-                "SELECT number, created_at, words, sketch FROM memorbit_sketches
-                 WHERE scope IN (?1, ?2) AND number NOT IN (
-                     SELECT number FROM memorbit_records
-                     WHERE user_id = ?3 AND expires_at <= ?4 AND number IS NOT NULL
-                 )",
-            )?
-            .query_map(params![shared, own, scope.user_id, to_text(Utc::now())], |row| {
-                Ok(Member {
-                    number: row.get(0)?,
-                    created_at: row.get(1)?,
-                    words: row.get(2)?,
-                    similarity: sketch.similarity(row.get_ref(3)?.as_blob_or_null()?),
-                })
-            })?
-            .collect::<Result<_, _>>()?;
-        let mut shortlist = Shortlist::new(members);
-        for word in query_words(query) {
-            let hits: Vec<_> = connection
-                .prepare_cached("SELECT number, count FROM memorbit_words WHERE word IN (?1, ?2)")?
-                .query_map(keys(&word), |row| Ok((row.get(0)?, row.get(1)?)))?
-                .collect::<Result<_, _>>()?;
-            shortlist.add_word(&hits);
-        }
-        let count = index::candidates(limit, embedding);
-
-        let mut find: CachedStatement<'_> = connection
-            .prepare_cached("SELECT embedding FROM memorbit_records WHERE number = ?1")?;
-        let mut candidates = Vec::new();
-        for candidate in shortlist.best(count, embedding.is_some()) {
-            let mut theirs = None;
-            if embedding.is_some() {
-                let read = |row: &Row<'_>| Ok(row.get_ref(0)?.as_blob_or_null()?.map(unpack));
-                theirs = find.query_row([candidate.number], read).optional()?.flatten();
-            }
-            candidates.push((candidate, theirs));
-        }
-
-        let mut get =
-            connection.prepare_cached(&format!("{SELECT_CURRENT} {LIVE} AND number = ?3"))?;
-        let mut results = Vec::new();
-        for (number, score) in index::rank_candidates(candidates, embedding, limit) {
-            let params = params![scope.user_id, scope.agent_id, number];
-            if let Some(record) = get.query_row(params, to_record).optional()? {
-                results.push(SearchResult { record, score });
-            }
-        }
-        Ok(results)
+    fn search_as_of(
+        &self,
+        scope: &Scope,
+        query: &str,
+        embedding: Option<&[f32]>,
+        limit: usize,
+        as_of: DateTime<Utc>,
+    ) -> Result<Vec<SearchResult>> {
+        self.search_at(scope, query, embedding, limit, Some(as_of))
     }
 }
 

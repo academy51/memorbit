@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use memorbit as core;
 use memorbit::stores::{
     ClosableStore, InMemoryStore, MongoOptions, MongoStore, MySqlOptions, MySqlStore,
@@ -197,7 +197,7 @@ impl JsMemory {
                 id: id.as_deref(),
                 source: source.as_deref(),
                 metadata: to_metadata(metadata)?.unwrap_or_default(),
-                expires_at: expires_at.map(to_time).transpose()?,
+                expires_at: expires_at.map(|time| to_time("expires_at", time)).transpose()?,
             };
             memory.add_with(&text, &scope.into(), options).map(from_record)
         })
@@ -254,10 +254,21 @@ impl JsMemory {
         query: String,
         scope: JsScope,
         limit: u32,
+        as_of: Option<f64>,
     ) -> napi::Result<Vec<JsSearchResult>> {
         self.run(move |memory| {
-            let found = memory.search(&query, &scope.into(), limit as usize)?.into_iter();
+            let (scope, limit) = (scope.into(), limit as usize);
+            let found = match as_of {
+                None => memory.search(&query, &scope, limit)?,
+                // The times in JavaScript were cut to milliseconds. This takes in all of
+                // the last one, so that a memory's own createdAt finds it.
+                Some(as_of) => {
+                    let end = to_time("as_of", as_of)? + TimeDelta::microseconds(999);
+                    memory.search_as_of(&query, &scope, limit, end)?
+                }
+            };
             Ok(found
+                .into_iter()
                 .map(|one| JsSearchResult { record: from_record(one.record), score: one.score })
                 .collect())
         })
@@ -296,7 +307,7 @@ impl JsMemory {
         expires_at: Option<f64>,
     ) -> napi::Result<Option<JsRecord>> {
         self.run(move |memory| {
-            let expires_at = expires_at.map(to_time).transpose()?;
+            let expires_at = expires_at.map(|time| to_time("expires_at", time)).transpose()?;
             let options = core::UpdateOptions {
                 text: text.as_deref(),
                 source: source.as_deref(),
@@ -380,9 +391,9 @@ fn to_metadata(json: Option<String>) -> core::Result<Option<core::Metadata>> {
         .map_err(|error| core::Error::Invalid(format!("metadata cannot be stored: {error}")))
 }
 
-fn to_time(milliseconds: f64) -> core::Result<DateTime<Utc>> {
+fn to_time(name: &str, milliseconds: f64) -> core::Result<DateTime<Utc>> {
     DateTime::from_timestamp_millis(milliseconds as i64)
-        .ok_or_else(|| core::Error::Invalid("expires_at is out of range".into()))
+        .ok_or_else(|| core::Error::Invalid(format!("{name} is out of range")))
 }
 
 fn from_time(time: DateTime<Utc>) -> f64 {

@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use redis::{Client, RedisError, Script, TlsCertificates};
 use serde_json::{Value, json};
 
-use super::index::{Entry, Member, QuerySketch, Shortlist};
+use super::index::{Entry, Member, Past, QuerySketch, Shortlist};
 use super::{index, pack, unpack};
 use crate::ranking::query_words;
 use crate::{
@@ -416,6 +416,30 @@ impl RedisStore {
         Ok(found)
     }
 
+    /// The versions that were current at a past time and have been replaced since.
+    fn replaced(&self, user_id: &str, as_of: DateTime<Utc>) -> Result<Vec<Record>> {
+        let [_, _, _, history, ..] = self.keys(user_id);
+        let mut connection = self.connection()?;
+        let mut versions = Vec::new();
+        let mut cursor = 0_u64;
+        loop {
+            let (next, found): (_, Vec<(Vec<u8>, Vec<u8>)>) = redis::cmd("HSCAN")
+                .arg(&history)
+                .arg(cursor)
+                .arg("COUNT")
+                .arg(BATCH)
+                .query(&mut *connection)?;
+            for (_, saved) in found {
+                versions.push(decode(&saved)?);
+            }
+            versions.retain(|version| version.was_current(as_of));
+            cursor = next;
+            if cursor == 0 {
+                return Ok(versions);
+            }
+        }
+    }
+
     /// Finds the numbers of the records with each word, and how often it occurs
     /// there, without those that have expired. Also tells whether every record of the
     /// user is in the index.
@@ -470,6 +494,98 @@ impl RedisStore {
             }
         }
         Ok(())
+    }
+
+    /// Searches the present, or what was current at a time in the past.
+    fn search_at(
+        &self,
+        scope: &Scope,
+        query: &str,
+        embedding: Option<&[f32]>,
+        limit: usize,
+        as_of: Option<DateTime<Utc>>,
+    ) -> Result<Vec<SearchResult>> {
+        let mut words = index::OLD_SCOPES.map(str::to_owned).to_vec();
+        words.push(index::SCOPE.to_owned());
+        let of_query = query_words(query);
+        words.extend(of_query.iter().cloned());
+        let (complete, mut hits) = self.look_up(scope, &words)?;
+        let outdated: Vec<_> = hits.drain(..index::OLD_SCOPES.len()).flatten().collect();
+        if !complete || !outdated.is_empty() {
+            let numbers: Vec<_> =
+                outdated.iter().map(|&(n, _)| (n as u32).to_be_bytes().to_vec()).collect();
+            self.catch_up(&scope.user_id, &numbers)?;
+            hits = self.look_up(scope, &words)?.1.split_off(index::OLD_SCOPES.len());
+        }
+
+        let [records, .., members_key, sketches, _, _] = self.keys(&scope.user_id);
+        let everything = hits.remove(0);
+        let records_in_scope = everything.len();
+        let words_in_scope = everything.iter().map(|&(_, words)| u64::from(words)).sum();
+        // A search by words needs only the memories that have one of them.
+        let wanted: BTreeSet<i64> = match (embedding, as_of) {
+            (None, None) => hits.iter().flatten().map(|&(number, _)| number).collect(),
+            _ => everything.iter().map(|&(number, _)| number).collect(),
+        };
+        let fields: Vec<_> = wanted.iter().map(|&number| (number as u32).to_be_bytes()).collect();
+        let fields: Vec<_> = fields.iter().map(|field| &field[..]).collect();
+        let sketch = QuerySketch::new(embedding);
+        let theirs = if sketch.sketch.is_some() {
+            self.get_fields(&sketches, &fields, INDEX_BATCH)?
+        } else {
+            vec![None; fields.len()]
+        };
+        let mut ids = HashMap::with_capacity(fields.len());
+        let mut members = Vec::with_capacity(fields.len());
+        let saved = self.get_fields(&members_key, &fields, INDEX_BATCH)?;
+        for ((number, saved), theirs) in wanted.into_iter().zip(saved).zip(theirs) {
+            // A memory forgotten since the look-up is missing here.
+            let Some(saved) = saved else { continue };
+            let member = saved.split_first_chunk().and_then(|(created_at, rest)| {
+                let (words, id) = rest.split_first_chunk()?;
+                Some((i64::from_be_bytes(*created_at), u32::from_be_bytes(*words), id))
+            });
+            let (created_at, words, id) = member.ok_or_else(|| unreadable("index"))?;
+            ids.insert(number, String::from_utf8(id.to_vec()).map_err(Error::storage)?);
+            let similarity = sketch.similarity(theirs.as_deref());
+            members.push(Member { number, created_at, words, similarity });
+        }
+        let (past, mut shortlist) = match as_of {
+            None => {
+                let totals = (records_in_scope, words_in_scope);
+                (Past::default(), Shortlist::with_totals(members, totals.0, totals.1))
+            }
+            Some(as_of) => {
+                let numbers: HashMap<_, _> = ids.iter().map(|(&number, id)| (id, number)).collect();
+                let replaced = self.replaced(&scope.user_id, as_of)?.into_iter();
+                let replaced =
+                    replaced.filter_map(|record| Some((*numbers.get(&record.id)?, record)));
+                let past = Past::new(as_of, replaced.collect(), &mut members, &sketch);
+                (past, Shortlist::new(members))
+            }
+        };
+        for (word, mut hits) in of_query.iter().zip(hits) {
+            hits.extend(past.hits(word));
+            shortlist.add_word(&hits);
+        }
+        let candidates = shortlist.best(index::candidates(limit, embedding), embedding.is_some());
+
+        let names: Vec<_> = candidates
+            .iter()
+            .filter_map(|candidate| ids.get(&past.current(candidate.number)))
+            .collect();
+        let mut found = HashMap::new();
+        for saved in self.get_fields(&records, &names, BATCH)?.iter().flatten() {
+            let record = decode(saved)?;
+            // Another agent may have taken over the id since the look-up, and the
+            // memory may have expired.
+            let in_scope = record.agent_id.is_none() || record.agent_id == scope.agent_id;
+            if in_scope && !record.is_expired(Utc::now()) {
+                found.insert(record.id.clone(), record);
+            }
+        }
+        past.settle(self, scope, found.values_mut())?;
+        Ok(index::rank_found(candidates, found, &ids, &past, embedding, limit))
     }
 }
 
@@ -619,68 +735,18 @@ impl Store for RedisStore {
         embedding: Option<&[f32]>,
         limit: usize,
     ) -> Result<Vec<SearchResult>> {
-        let mut words = index::OLD_SCOPES.map(str::to_owned).to_vec();
-        words.push(index::SCOPE.to_owned());
-        words.extend(query_words(query));
-        let (complete, mut hits) = self.look_up(scope, &words)?;
-        let outdated: Vec<_> = hits.drain(..index::OLD_SCOPES.len()).flatten().collect();
-        if !complete || !outdated.is_empty() {
-            let numbers: Vec<_> =
-                outdated.iter().map(|&(n, _)| (n as u32).to_be_bytes().to_vec()).collect();
-            self.catch_up(&scope.user_id, &numbers)?;
-            hits = self.look_up(scope, &words)?.1.split_off(index::OLD_SCOPES.len());
-        }
+        self.search_at(scope, query, embedding, limit, None)
+    }
 
-        let [records, .., members_key, sketches, _, _] = self.keys(&scope.user_id);
-        let everything = hits.remove(0);
-        let records_in_scope = everything.len();
-        let words_in_scope = everything.iter().map(|&(_, words)| u64::from(words)).sum();
-        // A search by words needs only the memories that have one of them.
-        let wanted: BTreeSet<i64> = match embedding {
-            None => hits.iter().flatten().map(|&(number, _)| number).collect(),
-            Some(_) => everything.iter().map(|&(number, _)| number).collect(),
-        };
-        let fields: Vec<_> = wanted.iter().map(|&number| (number as u32).to_be_bytes()).collect();
-        let fields: Vec<_> = fields.iter().map(|field| &field[..]).collect();
-        let sketch = QuerySketch::new(embedding);
-        let theirs = if sketch.sketch.is_some() {
-            self.get_fields(&sketches, &fields, INDEX_BATCH)?
-        } else {
-            vec![None; fields.len()]
-        };
-        let mut ids = HashMap::with_capacity(fields.len());
-        let mut members = Vec::with_capacity(fields.len());
-        let saved = self.get_fields(&members_key, &fields, INDEX_BATCH)?;
-        for ((number, saved), theirs) in wanted.into_iter().zip(saved).zip(theirs) {
-            // A memory forgotten since the look-up is missing here.
-            let Some(saved) = saved else { continue };
-            let member = saved.split_first_chunk().and_then(|(created_at, rest)| {
-                let (words, id) = rest.split_first_chunk()?;
-                Some((i64::from_be_bytes(*created_at), u32::from_be_bytes(*words), id))
-            });
-            let (created_at, words, id) = member.ok_or_else(|| unreadable("index"))?;
-            ids.insert(number, String::from_utf8(id.to_vec()).map_err(Error::storage)?);
-            let similarity = sketch.similarity(theirs.as_deref());
-            members.push(Member { number, created_at, words, similarity });
-        }
-        let mut shortlist = Shortlist::with_totals(members, records_in_scope, words_in_scope);
-        for hits in &hits {
-            shortlist.add_word(hits);
-        }
-        let candidates = shortlist.best(index::candidates(limit, embedding), embedding.is_some());
-
-        let names: Vec<_> = candidates.iter().filter_map(|found| ids.get(&found.number)).collect();
-        let mut found = HashMap::new();
-        for saved in self.get_fields(&records, &names, BATCH)?.iter().flatten() {
-            let record = decode(saved)?;
-            // Another agent may have taken over the id since the look-up, and the
-            // memory may have expired.
-            let in_scope = record.agent_id.is_none() || record.agent_id == scope.agent_id;
-            if in_scope && !record.is_expired(Utc::now()) {
-                found.insert(record.id.clone(), record);
-            }
-        }
-        Ok(index::rank_found(candidates, found, &ids, embedding, limit))
+    fn search_as_of(
+        &self,
+        scope: &Scope,
+        query: &str,
+        embedding: Option<&[f32]>,
+        limit: usize,
+        as_of: DateTime<Utc>,
+    ) -> Result<Vec<SearchResult>> {
+        self.search_at(scope, query, embedding, limit, Some(as_of))
     }
 }
 

@@ -119,17 +119,23 @@ impl Store for PythonStore {
         self.with(|store| {
             let scope = to_scope(store.py(), scope)?;
             let embedding = embedding.map(<[f32]>::to_vec);
-            store
-                .call_method1("search", (scope, query, embedding, limit))?
-                .try_iter()?
-                .map(|result| {
-                    let result = result?;
-                    Ok(SearchResult {
-                        record: from_record(&result.getattr("record")?)?,
-                        score: result.getattr("score")?.extract()?,
-                    })
-                })
-                .collect()
+            search_results(store.call_method1("search", (scope, query, embedding, limit))?)
+        })
+    }
+
+    fn search_as_of(
+        &self,
+        scope: &Scope,
+        query: &str,
+        embedding: Option<&[f32]>,
+        limit: usize,
+        as_of: DateTime<Utc>,
+    ) -> core::Result<Vec<SearchResult>> {
+        self.with(|store| {
+            let scope = to_scope(store.py(), scope)?;
+            let embedding = embedding.map(<[f32]>::to_vec);
+            let args = (scope, query, embedding, limit, as_of);
+            search_results(store.call_method1("search_as_of", args)?)
         })
     }
 }
@@ -185,6 +191,14 @@ fn to_scope<'py>(py: Python<'py>, scope: &Scope) -> PyResult<Bound<'py, PyAny>> 
 
 fn records(list: Bound<'_, PyAny>) -> PyResult<Vec<core::Record>> {
     list.try_iter()?.map(|record| from_record(&record?)).collect()
+}
+
+fn search_results(list: Bound<'_, PyAny>) -> PyResult<Vec<SearchResult>> {
+    let read = |result: Bound<'_, PyAny>| {
+        let record = from_record(&result.getattr("record")?)?;
+        Ok(SearchResult { record, score: result.getattr("score")?.extract()? })
+    };
+    list.try_iter()?.map(|result| read(result?)).collect()
 }
 
 fn optional(record: Bound<'_, PyAny>) -> PyResult<Option<core::Record>> {

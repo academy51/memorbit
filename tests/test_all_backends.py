@@ -242,6 +242,122 @@ def test_history_is_scoped(memory):
     assert memory.history(added.id, user_id="u2", agent_id="a1") == []
 
 
+def test_search_as_of_finds_what_was_known_then(memory):
+    job = memory.add("works at Acme", user_id="u1", metadata={"v": 1})
+    tea = memory.add("drinks tea at work", user_id="u1")
+    moved = memory.update(job.id, user_id="u1", text="works at Globex", metadata={"v": 2})
+    late = memory.add("works from home", user_id="u1")
+    old = memory.history(job.id, user_id="u1")[1]
+
+    def then(query, time, **options):
+        return [r.record for r in memory.search(query, user_id="u1", as_of=time, **options)]
+
+    assert then("work", job.created_at - timedelta(microseconds=1)) == []
+    assert then("work", job.created_at) == [old]
+    assert sorted(texts_of(then("work", tea.created_at))) == ["drinks tea at work", "works at Acme"]
+    assert len(then("work", tea.created_at, limit=1)) == 1
+    # The new text counts from the moment that it replaced the old one.
+    assert then("Acme", moved.valid_from - timedelta(microseconds=1)) == [old]
+    assert then("Acme", moved.valid_from) == []
+    assert then("Globex", moved.valid_from) == [moved]
+    assert (old.valid_to, old.metadata) == (moved.valid_from, {"v": 1})
+    assert late not in then("work", moved.valid_from)
+
+    zone = timezone(timedelta(hours=-8))
+    assert then("work", late.created_at) == then("work", late.created_at.astimezone(zone))
+    assert [r.record for r in memory.search("work", user_id="u1")] == then("work", late.created_at)
+
+
+def texts_of(records):
+    return [r.text for r in records]
+
+
+def test_search_as_of_finds_the_right_one_of_many_versions(memory):
+    added = memory.add("mood 0", user_id="u1")
+    versions = [added] + [memory.update(added.id, user_id="u1", text=f"mood {i}") for i in (1, 2, 3)]
+    # Changing the metadata, or saving the same text, doesn't make a version.
+    memory.update(added.id, user_id="u1", metadata={"k": "v"})
+    for version in versions:
+        [found] = memory.search("mood", user_id="u1", as_of=version.valid_from)
+        assert (found.record.text, found.record.version) == (version.text, version.version)
+
+
+def test_search_as_of_by_meaning_compares_the_old_text(store):
+    memory = Memory(store, embedder=embed)
+    trip = memory.add("flight to Paris", user_id="u1")
+    food = memory.add("loves sushi", user_id="u1")
+    memory.update(food.id, user_id="u1", text="another trip")
+    [best, _] = memory.search("dinner", user_id="u1", as_of=food.created_at)
+    assert best.record.text == "loves sushi"
+    assert list(best.record.embedding) == list(food.embedding)
+    assert [r.record for r in memory.search("dinner", user_id="u1", as_of=trip.created_at)] == [trip]
+
+
+def test_search_as_of_is_scoped(memory):
+    shared = memory.add("pizza shared", user_id="u1")
+    own = memory.add("pizza own", user_id="u1", agent_id="a1")
+    other = memory.add("pizza other", user_id="u1", agent_id="a2")
+    stranger = memory.add("pizza stranger", user_id="u2")
+    for record in (shared, own, other, stranger):
+        memory.update(record.id, user_id=record.user_id, agent_id=record.agent_id, text="gone")
+
+    def then(**scope):
+        return set(texts(memory.search("pizza", as_of=stranger.created_at, **scope)))
+
+    assert then(user_id="u1") == {"pizza shared"}
+    assert then(user_id="u1", agent_id="a1") == {"pizza shared", "pizza own"}
+    assert then(user_id="u2", agent_id="a1") == {"pizza stranger"}
+    assert then(user_id="u3") == set()
+
+
+def test_what_was_forgotten_is_gone_from_the_past_too(memory):
+    def add_and_change(text, **options):
+        added = memory.add(text, user_id="u1", **options)
+        return memory.update(added.id, user_id="u1", agent_id=added.agent_id, text=f"{text} now")
+
+    doomed = add_and_change("pizza secret")
+    add_and_change("pizza of a1", agent_id="a1")
+    trip = add_and_change("pizza in Naples", expires_at=soon(seconds=1.5))
+    kept = add_and_change("pizza on Fridays")
+
+    def then():
+        past = kept.valid_from - timedelta(microseconds=1)
+        return texts(memory.search("pizza", user_id="u1", agent_id="a1", as_of=past))
+
+    assert len(then()) == 4
+    memory.forget(doomed.id, user_id="u1")
+    assert sorted(then()) == ["pizza in Naples now", "pizza of a1 now", "pizza on Fridays"]
+    memory.forget_agent(user_id="u1", agent_id="a1")
+    sleep(max(0, (trip.expires_at - soon()).total_seconds()) + 0.1)
+    assert then() == ["pizza on Fridays"]
+    memory.forget_user(user_id="u1")
+    assert then() == []
+
+
+def test_a_change_during_a_search_as_of_loses_nothing(memory):
+    added = memory.add("mood 0", user_id="u1")
+    moods = ("calm", "tired", "happy")
+    with ThreadPoolExecutor(1) as pool:
+        for mood in moods * 4:
+            time = memory.get(added.id, user_id="u1").valid_from
+            [now] = memory.search("mood", user_id="u1", as_of=time)
+            changing = pool.submit(memory.update, added.id, user_id="u1", text=f"mood {mood}")
+            while not changing.done():
+                assert memory.search("mood", user_id="u1", as_of=time)[0].record.text == now.record.text
+            changing.result()
+
+
+def test_as_of_must_be_a_past_time_with_a_time_zone(memory):
+    memory.add("pizza", user_id="u1")
+    with pytest.raises(ValueError, match="future"):
+        memory.search("pizza", user_id="u1", as_of=soon(days=1))
+    with pytest.raises((TypeError, ValueError), match="tz"):
+        memory.search("pizza", user_id="u1", as_of=datetime(2020, 1, 1))
+    with pytest.raises(ValueError, match="limit"):
+        memory.search("pizza", user_id="u1", limit=0, as_of=soon(days=-1))
+    assert memory.search(" ", user_id="u1", as_of=soon(days=-1)) == []
+
+
 def test_concurrent_updates_lose_no_version(memory):
     added = memory.add("start", user_id="u1")
     with ThreadPoolExecutor(8) as pool:

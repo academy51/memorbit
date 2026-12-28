@@ -202,6 +202,15 @@ class CosmosDBStore(PackedSearchStore):
             )
         return [_to_current(item) for item in found]
 
+    def _replaced_at(self, user_id: str, micros: int) -> list[tuple[str, dict[str, Any]]]:
+        items = self._query(
+            user_id,
+            "SELECT * FROM c WHERE c.kind = 'history'"
+            " AND c.valid_from <= @time AND c.valid_to > @time",
+            time=micros,
+        )
+        return [(item["of"], item) for item in items]
+
     def _save_entry(self, current: Current) -> None:
         # A batch can't only check a memory, so it saves the same one again.
         record = current.record

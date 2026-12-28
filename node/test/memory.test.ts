@@ -63,6 +63,9 @@ test("other unusable values are refused", async () => {
   for (const expiresAt of [new Date(NaN), new Date(0), new Date(8.64e15), "2030-01-01" as unknown as Date]) {
     await assert.rejects(memory.add("x", { ...sam, expiresAt }), InvalidError, String(expiresAt));
   }
+  for (const asOf of [new Date(NaN), new Date(Date.now() + 1e8), "2020-01-01" as unknown as Date]) {
+    await assert.rejects(memory.search("x", { ...sam, asOf }), InvalidError, String(asOf));
+  }
   for (const metadata of [null, [1], "x"]) {
     await assert.rejects(memory.add("x", { ...sam, metadata: metadata as unknown as {} }), InvalidError);
   }

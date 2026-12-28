@@ -11,8 +11,9 @@ from uuid import uuid4
 import pytest
 from cloud_servers import CLOUD_SERVERS, ElasticsearchServer, OpenSearchServer
 
-from memorbit import InMemoryStore, Memory, Scope, _search_engine
+from memorbit import CustomStore, InMemoryStore, Memory, Scope, _search_engine
 from memorbit._core import rank_records
+from memorbit._versioned import utc_now
 
 
 @pytest.fixture(params=CLOUD_SERVERS)
@@ -253,12 +254,16 @@ def random_text(numbers):
     return " ".join(numbers.choices(words, k=numbers.randint(1, 9)))
 
 
-def assert_same_as_reading_everything(store, embedder=None):
+def assert_same_as_reading_everything(store, embedder=None, as_of=None):
     scope = Scope("u1", "a1")
     for query in ("green tea", "the dog", "likes nine", "the", "nothing"):
         vector = embedder and embedder(query)
-        found = store.search(scope, query, vector, 5)
-        assert found == rank_records(store.recent(scope, None), query, vector, 5)
+        if as_of:
+            found = store.search_as_of(scope, query, vector, 5, as_of)
+            assert found == CustomStore.search_as_of(store, scope, query, vector, 5, as_of)
+        else:
+            found = store.search(scope, query, vector, 5)
+            assert found == rank_records(store.recent(scope, None), query, vector, 5)
         assert found or (query == "nothing" and not embedder)
 
 
@@ -289,6 +294,9 @@ def test_the_index_follows_every_change(indexed, store, embedder):
                 store.insert(replace(one, id=uuid4().hex, expires_at=now))
     memory.add("green tea the dog likes nine", user_id="u2", agent_id="a1")
     assert_same_as_reading_everything(store, embedder)
+    halfway = max(record.valid_from for record in store.recent(Scope("u1", "a1"), 60))
+    for time in (added[30].created_at, added[-1].created_at, halfway - timedelta(microseconds=1)):
+        assert_same_as_reading_everything(store, embedder, as_of=time)
 
 
 def test_a_search_reads_few_memories(indexed, store, monkeypatch):
@@ -301,7 +309,8 @@ def test_a_search_reads_few_memories(indexed, store, monkeypatch):
     monkeypatch.setattr(store, "recent", None)
     assert memory.search("note 123", user_id="u1", limit=1)[0].record.text == "note 123"
     assert store.search(Scope("u1", None), "123", None, 5)[0].record.text == "note 123"
-    assert [len(records) for records in read] == [204, 1]
+    assert store.search_as_of(Scope("u1", None), "123", None, 5, utc_now())[0].score == 1
+    assert [len(records) for records in read] == [204, 1, 1]
 
 
 @pytest.mark.parametrize("change", ["forget_index", "age_index"])

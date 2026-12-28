@@ -9,7 +9,7 @@ use mysql::{
     SslOpts, TxOpts, params,
 };
 
-use super::index::{INDEXED, Member, QuerySketch, Shortlist};
+use super::index::{INDEXED, Member, Past, QuerySketch, Shortlist};
 use super::{index, pack, unpack, upgrades};
 use crate::ranking::{count_words, query_words};
 use crate::{
@@ -110,8 +110,8 @@ WHERE user_id = :user_id AND (agent_id IS NULL OR agent_id = :agent_id)";
 /// Leaves out what has expired.
 const LIVE: &str = "AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP(6))";
 const SELECT_REPLACED: &str = "
-SELECT NULL AS number, r.id, r.user_id, r.agent_id, h.text, h.source, h.metadata, h.embedding,
-       r.created_at, h.updated_at, h.version, h.valid_from, h.valid_to, NULL
+SELECT r.number, r.id, r.user_id, r.agent_id, h.text, h.source, h.metadata, h.embedding,
+       r.created_at, h.updated_at, h.version, h.valid_from, h.valid_to, NULL AS expires_at
 FROM memorbit_history h JOIN memorbit_records r ON r.id = h.id
 WHERE r.user_id = :user_id AND (r.agent_id IS NULL OR r.agent_id = :agent_id)";
 
@@ -202,6 +202,113 @@ impl MySqlStore {
 
     fn connection(&self) -> Result<PooledConn> {
         Ok(self.pool.try_get_conn(POOL_TIMEOUT)?)
+    }
+
+    /// Searches the present, or what was current at a time in the past.
+    fn search_at(
+        &self,
+        scope: &Scope,
+        query: &str,
+        embedding: Option<&[f32]>,
+        limit: usize,
+        as_of: Option<DateTime<Utc>>,
+    ) -> Result<Vec<SearchResult>> {
+        let mut connection = self.connection()?;
+        catch_up(&mut connection, &scope.user_id)?;
+        let keys = |word: &str| {
+            let key = |agent_id| index::word_key(&scope.user_id, agent_id, word);
+            // Without an agent both are the same.
+            (key(None), key(scope.agent_id.as_deref()))
+        };
+
+        let sketch = QuerySketch::new(embedding);
+        let (shared, own) = keys("");
+        let sketch_column = if sketch.sketch.is_some() { "sketch" } else { "NULL" };
+        let mut members = connection.exec_map(
+            format!(
+                "SELECT number, created_at, words, {sketch_column} FROM memorbit_sketches
+                 WHERE scope IN (?, ?) AND number NOT IN (
+                     SELECT number FROM memorbit_records
+                     WHERE user_id = ? AND expires_at <= UTC_TIMESTAMP(6)
+                 )"
+            ),
+            (shared, own, &scope.user_id),
+            |(number, created_at, words, theirs): (_, _, _, Option<Vec<u8>>)| Member {
+                number,
+                created_at,
+                words,
+                similarity: sketch.similarity(theirs.as_deref()),
+            },
+        )?;
+        let past = match as_of {
+            None => Past::default(),
+            Some(as_of) => {
+                let rows: Vec<Row> = connection.exec(
+                    format!("{SELECT_REPLACED} AND h.valid_from <= :as_of AND h.valid_to > :as_of"),
+                    params! {
+                        "user_id" => &scope.user_id,
+                        "agent_id" => &scope.agent_id,
+                        "as_of" => as_of.naive_utc(),
+                    },
+                )?;
+                let read = |mut row: Row| Ok((take(&mut row, "number")?, to_record(row)?));
+                let replaced = rows.into_iter().map(read).collect::<Result<_>>()?;
+                Past::new(as_of, replaced, &mut members, &sketch)
+            }
+        };
+        let mut shortlist = Shortlist::new(members);
+        for word in query_words(query) {
+            let mut hits: Vec<(i64, u32)> = connection.exec(
+                "SELECT number, count FROM memorbit_words WHERE word IN (?, ?)",
+                keys(&word),
+            )?;
+            hits.extend(past.hits(&word));
+            shortlist.add_word(&hits);
+        }
+        let count = index::candidates(limit, embedding);
+        let candidates = shortlist.best(count, embedding.is_some());
+
+        let numbers = |numbers: &mut dyn Iterator<Item = i64>| {
+            numbers.map(|number| number.to_string()).collect::<Vec<_>>().join(",")
+        };
+        let mut embeddings: HashMap<i64, Option<Vec<u8>>> = HashMap::new();
+        if embedding.is_some() {
+            for batch in candidates.chunks(1000) {
+                embeddings.extend(connection.query::<(i64, _), _>(format!(
+                    "SELECT number, embedding FROM memorbit_records WHERE number IN ({})",
+                    numbers(&mut batch.iter().map(|candidate| candidate.number))
+                ))?);
+            }
+        }
+        let candidates = candidates.into_iter().map(|candidate| {
+            let theirs = match past.embedding(candidate.number) {
+                Some(theirs) => Some(theirs.to_vec()),
+                None => embeddings.remove(&candidate.number).flatten().as_deref().map(unpack),
+            };
+            (candidate, theirs)
+        });
+        let ranked = index::rank_candidates(candidates.collect(), embedding, limit);
+        if ranked.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let rows: Vec<Row> = connection.exec(
+            format!(
+                "{SELECT_CURRENT} {LIVE} AND number IN ({})",
+                numbers(&mut ranked.iter().map(|&(number, _)| past.current(number)))
+            ),
+            params! { "user_id" => &scope.user_id, "agent_id" => &scope.agent_id },
+        )?;
+        let mut records = HashMap::new();
+        for mut row in rows {
+            records.insert(take::<i64>(&mut row, "number")?, to_record(row)?);
+        }
+        past.settle(self, scope, records.values_mut())?;
+        let result = |(number, score)| {
+            let current = records.remove(&past.current(number))?;
+            Some(SearchResult { record: past.version(number, current)?, score })
+        };
+        Ok(ranked.into_iter().filter_map(result).collect())
     }
 }
 
@@ -576,79 +683,18 @@ impl Store for MySqlStore {
         embedding: Option<&[f32]>,
         limit: usize,
     ) -> Result<Vec<SearchResult>> {
-        let mut connection = self.connection()?;
-        catch_up(&mut connection, &scope.user_id)?;
-        let keys = |word: &str| {
-            let key = |agent_id| index::word_key(&scope.user_id, agent_id, word);
-            // Without an agent both are the same.
-            (key(None), key(scope.agent_id.as_deref()))
-        };
+        self.search_at(scope, query, embedding, limit, None)
+    }
 
-        let sketch = QuerySketch::new(embedding);
-        let (shared, own) = keys("");
-        let sketch_column = if sketch.sketch.is_some() { "sketch" } else { "NULL" };
-        let members = connection.exec_map(
-            format!(
-                "SELECT number, created_at, words, {sketch_column} FROM memorbit_sketches
-                 WHERE scope IN (?, ?) AND number NOT IN (
-                     SELECT number FROM memorbit_records
-                     WHERE user_id = ? AND expires_at <= UTC_TIMESTAMP(6)
-                 )"
-            ),
-            (shared, own, &scope.user_id),
-            |(number, created_at, words, theirs): (_, _, _, Option<Vec<u8>>)| Member {
-                number,
-                created_at,
-                words,
-                similarity: sketch.similarity(theirs.as_deref()),
-            },
-        )?;
-        let mut shortlist = Shortlist::new(members);
-        for word in query_words(query) {
-            let hits: Vec<(i64, u32)> = connection.exec(
-                "SELECT number, count FROM memorbit_words WHERE word IN (?, ?)",
-                keys(&word),
-            )?;
-            shortlist.add_word(&hits);
-        }
-        let count = index::candidates(limit, embedding);
-        let candidates = shortlist.best(count, embedding.is_some());
-
-        let numbers = |numbers: &mut dyn Iterator<Item = i64>| {
-            numbers.map(|number| number.to_string()).collect::<Vec<_>>().join(",")
-        };
-        let mut embeddings: HashMap<i64, Option<Vec<u8>>> = HashMap::new();
-        if embedding.is_some() {
-            for batch in candidates.chunks(1000) {
-                embeddings.extend(connection.query::<(i64, _), _>(format!(
-                    "SELECT number, embedding FROM memorbit_records WHERE number IN ({})",
-                    numbers(&mut batch.iter().map(|candidate| candidate.number))
-                ))?);
-            }
-        }
-        let candidates = candidates.into_iter().map(|candidate| {
-            let theirs = embeddings.remove(&candidate.number).flatten();
-            (candidate, theirs.as_deref().map(unpack))
-        });
-        let ranked = index::rank_candidates(candidates.collect(), embedding, limit);
-        if ranked.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let rows: Vec<Row> = connection.exec(
-            format!(
-                "{SELECT_CURRENT} {LIVE} AND number IN ({})",
-                numbers(&mut ranked.iter().map(|&(number, _)| number))
-            ),
-            params! { "user_id" => &scope.user_id, "agent_id" => &scope.agent_id },
-        )?;
-        let mut records = HashMap::new();
-        for mut row in rows {
-            records.insert(take::<i64>(&mut row, "number")?, to_record(row)?);
-        }
-        let result =
-            |(number, score)| Some(SearchResult { record: records.remove(&number)?, score });
-        Ok(ranked.into_iter().filter_map(result).collect())
+    fn search_as_of(
+        &self,
+        scope: &Scope,
+        query: &str,
+        embedding: Option<&[f32]>,
+        limit: usize,
+        as_of: DateTime<Utc>,
+    ) -> Result<Vec<SearchResult>> {
+        self.search_at(scope, query, embedding, limit, Some(as_of))
     }
 }
 

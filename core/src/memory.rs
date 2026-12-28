@@ -2,7 +2,7 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 
 use crate::learn::{self, Decision};
 use crate::stores::InMemoryStore;
@@ -166,6 +166,31 @@ impl Memory {
         }
         let embedding = self.embed(query)?;
         self.store.search(scope, query, embedding.as_deref(), limit)
+    }
+
+    /// Searches what was known at a time in the past: each memory with the text it had
+    /// then, and none that was added later.
+    ///
+    /// A replaced text comes with the `valid_to` at which it was replaced. Memories that
+    /// were forgotten or have expired since are not found, whatever the time.
+    pub fn search_as_of(
+        &self,
+        query: &str,
+        scope: &Scope,
+        limit: usize,
+        as_of: DateTime<Utc>,
+    ) -> Result<Vec<SearchResult>> {
+        check_scope(scope)?;
+        check_limit(limit)?;
+        // The clock that `as_of` comes from may be a little ahead of this one.
+        if as_of > Utc::now() + TimeDelta::minutes(1) {
+            return Err(Error::Invalid("as_of must not be in the future".into()));
+        }
+        if query.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let embedding = self.embed(query)?;
+        self.store.search_as_of(scope, query, embedding.as_deref(), limit, as_of)
     }
 
     pub fn get(&self, id: &str, scope: &Scope) -> Result<Option<Record>> {

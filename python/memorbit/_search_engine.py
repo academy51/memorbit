@@ -143,19 +143,20 @@ class SearchEngineStore(VersionedStore):
             raise ValueError("a memory with this id already exists")
 
     def recent(self, scope: Scope, limit: int | None) -> list[Record]:
-        records: list[Record] = []
-        body: dict[str, Any] = {
-            "query": _visible(scope),
-            "sort": [{"created_at": "desc"}, {"id": "desc"}],
-        }
-        while limit is None or len(records) < limit:
-            body["size"] = _PAGE if limit is None else min(_PAGE, limit - len(records))
+        return [_to_record(source) for source in self._sources({"query": _visible(scope)}, limit)]
+
+    def _sources(self, body: dict[str, Any], limit: int | None = None) -> list[dict[str, Any]]:
+        """Read any number of documents, newest first."""
+        found: list[dict[str, Any]] = []
+        body = {**body, "sort": [{"created_at": "desc"}, {"id": "desc"}]}
+        while limit is None or len(found) < limit:
+            body["size"] = _PAGE if limit is None else min(_PAGE, limit - len(found))
             hits = self._hits(body)
-            records += [_to_record(hit["_source"]) for hit in hits]
+            found += [hit["_source"] for hit in hits]
             if len(hits) < body["size"]:
                 break
             body["search_after"] = hits[-1]["sort"]
-        return records
+        return found
 
     def delete_all(self, user_id: str, agent_id: str | None) -> int:
         filters = [{"term": {"user_id": user_id}}]
@@ -204,9 +205,53 @@ class SearchEngineStore(VersionedStore):
         self, scope: Scope, query: str, embedding: list[float] | None, limit: int
     ) -> list[SearchResult]:
         """Let the index pick candidates, then rank those as the other stores do."""
+        found = self._candidates(scope, query, embedding, limit, _visible(scope))
+        return rank_records(newest_first(found), query, embedding, limit)
+
+    def search_as_of(
+        self,
+        scope: Scope,
+        query: str,
+        embedding: list[float] | None,
+        limit: int,
+        as_of: datetime,
+    ) -> list[SearchResult]:
+        time = to_micros(as_of)
+        same = _visible(scope, {"range": {"valid_from": {"lte": time}}})
+        found = self._candidates(scope, query, embedding, limit, same)
+        # The index has only current texts, so all that have replaced another since are
+        # read with their history. This comes second, so that a memory which changes in
+        # between is found twice, and not lost.
+        then = {"range": {"created_at": {"lte": time}}}
+        changed = {
+            "query": _visible(scope, then, {"range": {"valid_from": {"gt": time}}}),
+            "_source": {"excludes": ["embedding", "vector", "words"]},
+        }
+        found += [
+            read_version(
+                version,
+                id=source["id"],
+                user_id=source["user_id"],
+                agent_id=source["agent_id"],
+                created_at=from_micros(source["created_at"]),
+            )
+            for source in self._sources(changed)
+            for version in source["history"]
+            if version["valid_from"] <= time < version["valid_to"]
+        ]
+        found = list({record.id: record for record in found}.values())
+        return rank_records(newest_first(found), query, embedding, limit)
+
+    def _candidates(
+        self,
+        scope: Scope,
+        query: str,
+        embedding: list[float] | None,
+        limit: int,
+        visible: dict[str, Any],
+    ) -> list[Record]:
         self._catch_up(scope.user_id)
         count = min(max(limit, _CANDIDATES), _MOST_RESULTS)
-        visible = _visible(scope)
         match = {"match": {"words": " ".join(query_words(query)[:_MOST_WORDS])}}
         words = {"bool": {"must": match, "filter": visible}}
         hits = self._hits({"query": words, "size": count})
@@ -215,7 +260,7 @@ class SearchEngineStore(VersionedStore):
                 {**self._vector_search(embedding, count, visible), "size": count}
             )
         found = {hit["_id"]: _to_record(hit["_source"]) for hit in hits}
-        return rank_records(newest_first(list(found.values())), query, embedding, limit)
+        return list(found.values())
 
     def _catch_up(self, user_id: str) -> None:
         """Split the texts again that an older memorbit has split, or never did."""
@@ -308,13 +353,13 @@ def _word_fields(text: str) -> dict[str, Any]:
     return {"words": words, "word_rules": WORD_RULES}
 
 
-def _visible(scope: Scope) -> dict[str, Any]:
+def _visible(scope: Scope, *more: dict[str, Any]) -> dict[str, Any]:
     agents: list[dict[str, Any]] = [{"bool": {"must_not": {"exists": {"field": "agent_id"}}}}]
     if scope.agent_id is not None:
         agents.append({"term": {"agent_id": scope.agent_id}})
     return {
         "bool": {
-            "filter": [{"term": {"user_id": scope.user_id}}, {"bool": {"should": agents}}],
+            "filter": [{"term": {"user_id": scope.user_id}}, {"bool": {"should": agents}}, *more],
             "must_not": _expired_by(utc_now()),
         }
     }

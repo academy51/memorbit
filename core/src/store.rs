@@ -58,6 +58,11 @@ impl Record {
         self.expires_at.is_some_and(|end| end <= now)
     }
 
+    /// Whether this version was the current one at a time in the past.
+    pub fn was_current(&self, as_of: DateTime<Utc>) -> bool {
+        self.valid_from <= as_of && self.valid_to.is_none_or(|end| as_of < end)
+    }
+
     /// Works out what an update should store. Backends call this on the current
     /// record, inside the same transaction that saves the result.
     pub fn revise(self, changes: &Changes) -> Revision {
@@ -131,9 +136,10 @@ pub struct SearchResult {
 ///
 /// Every method that takes a [`Scope`] must enforce it inside the storage
 /// query. A record outside the scope is treated like one that does not exist.
-/// Only `history` returns replaced versions; everything else sees current ones.
+/// Only `history` and `search_as_of` return replaced versions; everything else sees
+/// current ones.
 ///
-/// `get`, `recent`, `update` and `search` treat an expired record as if it did not
+/// `get`, `recent`, `update` and the searches treat an expired record as if it did not
 /// exist, also inside the query, so that a limit counts only what is returned.
 /// `history` and the deletes still reach it until `delete_expired` removes it.
 pub trait Store: Send + Sync {
@@ -180,5 +186,31 @@ pub trait Store: Send + Sync {
         limit: usize,
     ) -> Result<Vec<SearchResult>> {
         Ok(rank_records(self.recent(scope, None)?, query, embedding, limit))
+    }
+
+    /// Like `search`, but among the versions that were current at `as_of`, a time in
+    /// the past. A record that was added later is not found. Neither is one that has
+    /// been deleted or has expired since.
+    ///
+    /// This default reads the whole scope, and the history of each record that has
+    /// changed since.
+    fn search_as_of(
+        &self,
+        scope: &Scope,
+        query: &str,
+        embedding: Option<&[f32]>,
+        limit: usize,
+        as_of: DateTime<Utc>,
+    ) -> Result<Vec<SearchResult>> {
+        let mut found = Vec::new();
+        for record in self.recent(scope, None)? {
+            if record.was_current(as_of) {
+                found.push(record);
+            } else if record.created_at <= as_of {
+                let versions = self.history(&record.id, scope)?;
+                found.extend(versions.into_iter().find(|version| version.was_current(as_of)));
+            }
+        }
+        Ok(rank_records(found, query, embedding, limit))
     }
 }

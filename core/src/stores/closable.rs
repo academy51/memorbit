@@ -76,4 +76,15 @@ impl Store for ClosableStore {
     ) -> Result<Vec<SearchResult>> {
         self.open()?.search(scope, query, embedding, limit)
     }
+
+    fn search_as_of(
+        &self,
+        scope: &Scope,
+        query: &str,
+        embedding: Option<&[f32]>,
+        limit: usize,
+        as_of: DateTime<Utc>,
+    ) -> Result<Vec<SearchResult>> {
+        self.open()?.search_as_of(scope, query, embedding, limit, as_of)
+    }
 }

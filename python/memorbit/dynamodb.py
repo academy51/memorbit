@@ -242,6 +242,11 @@ class DynamoDBStore(PackedSearchStore):
             keys = left + keys[_BATCH:]
         return [_to_current(i) for i in found if i.get("agent_id") in (None, scope.agent_id)]
 
+    def _replaced_at(self, user_id: str, micros: int) -> Iterator[tuple[str, dict[str, Any]]]:
+        filter = {"FilterExpression": "valid_from <= :time AND valid_to > :time"}
+        for item in self._query(_user_key(user_id), "history#", filter, {":time": micros}):
+            yield item["sk"].split("#")[1], item
+
     def _save_entry(self, current: Current) -> None:
         record = current.record
         key = _dump({"pk": _user_key(record.user_id), "sk": f"memory#{record.id}"})

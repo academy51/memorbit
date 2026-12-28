@@ -75,6 +75,23 @@ for version in memory.history(job.id, user_id="sam"):  # newest first
 `valid_to` is `None` for the current version. Changing only the metadata edits it
 in place and keeps no history. Forgetting a memory deletes all its versions.
 
+### Search the past
+
+`as_of` searches what was known at an earlier time. Each memory has the text it had
+then, and memories added later are not found.
+
+```python
+from datetime import datetime, timedelta, timezone
+
+last_month = datetime.now(timezone.utc) - timedelta(days=30)
+for result in memory.search("Where does Sam work?", user_id="sam", as_of=last_month):
+    print(result.record.text, result.record.valid_to)  # None if it is still current
+```
+
+What you forget is gone from the past too, and so are memories that have expired since.
+The time needs a time zone. Metadata has no history of its own, so each text comes with the
+metadata it had last.
+
 ### Who sees what
 
 | Call with | Finds and can change |
@@ -132,6 +149,7 @@ Everything else is as in the Python guides, with these differences:
   `null`.
 - Every call returns a promise and runs on another thread, so it doesn't hold up your
   server. Up to 16 calls run at once. Change that with `maxThreads`.
+- `search` takes a `Date` as `asOf`, to search what was known then.
 - You connect to a database with `await PostgresStore.connect(url)`, and in the same way
   with `MySQLStore`, `RedisStore` and `MongoDBStore`.
 - `embedder` and `model` may be async functions:
@@ -746,8 +764,8 @@ and the older version may find less.
 
 **In Python**, subclass `CustomStore`, implement its nine methods and pass it to
 `Memory`. [examples/custom_store.py](https://github.com/academy51/memorbit/blob/main/examples/custom_store.py) is a complete one
-to start from. Search works without extra code; override `search` to use an index
-in your database. To check yours, add it to [tests/conftest.py](https://github.com/academy51/memorbit/blob/main/tests/conftest.py)
+to start from. Search works without extra code; override `search` and
+`search_as_of` to use an index in your database. To check yours, add it to [tests/conftest.py](https://github.com/academy51/memorbit/blob/main/tests/conftest.py)
 and every shared test will run against it.
 
 **In Rust**, implement the `Store` trait ([core/src/store.rs](https://github.com/academy51/memorbit/blob/main/core/src/store.rs)),
@@ -808,7 +826,11 @@ let found = memory.search("Any peanuts in this?", &sam, 5)?;
 - `learn` depends on your model, and was tried with only one, on a few short
   conversations. Its check for secrets knows English words and common key formats.
 - Nothing deletes expired memories until you call `forget_expired`.
-- You can read one memory's history, but not search as of a past date.
+- A search as of a past date can't find what was forgotten, has expired, or was removed by
+  `merge_duplicates` since. With 10,000 memories, 100 of them changed since, it took about
+  as long as a search of the present, and up to four times as long in SQLite (17 ms). If
+  many have changed, it takes longer, because their old texts are not indexed. Python-written
+  stores read everything.
 - `AsyncMemory` runs the blocking calls on threads. Rust has only blocking calls.
 <!-- --8<-- [end:limits] -->
 

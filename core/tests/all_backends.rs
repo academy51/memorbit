@@ -385,8 +385,8 @@ fn search_equals_ranking_every_record(store: Arc<dyn Store>) {
                 let (text, embedding) = text();
                 let text = (i % 2 == 0).then_some(NewText { text, source: None, embedding });
                 let expires_at = Some(expires_at);
-                let changes =
-                    Changes { updated_at: record.updated_at, text, metadata: None, expires_at };
+                let updated_at = record.updated_at + TimeDelta::days(1);
+                let changes = Changes { updated_at, text, metadata: None, expires_at };
                 store.update(&record.id, scope, &changes).unwrap().unwrap();
             }
             if i % 7 == 0 {
@@ -395,16 +395,34 @@ fn search_equals_ranking_every_record(store: Arc<dyn Store>) {
         }
         for scope in &scopes {
             let all = store.recent(scope, None).unwrap();
-            for limit in [1, 5, 1000] {
+            // The present, then with no text changed yet, and with half of them changed.
+            let middle = all[all.len() / 2].created_at;
+            let half_changed = middle + TimeDelta::days(1);
+            let times =
+                [None, Some(middle), Some(middle + TimeDelta::hours(1)), Some(half_changed)];
+            for (limit, as_of) in [1, 5, 1000].into_iter().flat_map(|l| times.map(|t| (l, t))) {
                 let (query, embedding) = text();
+                let embedding = embedding.as_deref();
+                let all: Vec<_> = match as_of {
+                    None => all.clone(),
+                    Some(time) => {
+                        let versions =
+                            all.iter().flat_map(|r| store.history(&r.id, scope).unwrap());
+                        versions.filter(|version| version.was_current(time)).collect()
+                    }
+                };
                 for query in [query.as_str(), "the", "red tea red", "liking dogs", "猫", "nothing"]
                 {
-                    let found = store.search(scope, query, embedding.as_deref(), limit).unwrap();
-                    let expected = rank_records(all.clone(), query, embedding.as_deref(), limit);
+                    let found = match as_of {
+                        None => store.search(scope, query, embedding, limit),
+                        Some(time) => store.search_as_of(scope, query, embedding, limit, time),
+                    };
+                    let found = found.unwrap();
+                    let expected = rank_records(all.clone(), query, embedding, limit);
                     let ids = |results: &[SearchResult]| -> Vec<_> {
                         results.iter().map(|result| result.record.id.clone()).collect()
                     };
-                    assert_eq!(ids(&found), ids(&expected), "{query} {scope:?} {limit}");
+                    assert_eq!(ids(&found), ids(&expected), "{query} {scope:?} {limit} {as_of:?}");
                     for (found, expected) in found.iter().zip(&expected) {
                         assert_eq!(found.record, expected.record);
                         assert!((found.score - expected.score).abs() < 1e-6);

@@ -325,7 +325,7 @@ export class Memory {
     const { metadata, source, id, expiresAt } = options;
     return toRecord(
       await call(() =>
-        this.#native.add(string("text", text), scope(options), json(metadata), source, id, time(expiresAt)),
+        this.#native.add(string("text", text), scope(options), json(metadata), source, id, time("expiresAt", expiresAt)),
       ),
     );
   }
@@ -381,14 +381,26 @@ export class Memory {
     return merged.map(({ kept, removed }) => ({ kept: toRecord(kept), removed: removed.map(toRecord) }));
   }
 
-  /** Returns the memories that best match the query, highest score first. 5 by default. */
+  /**
+   * Returns the memories that best match the query, highest score first. 5 by default.
+   *
+   * With asOf, a time in the past, this searches what was known then: each memory with
+   * the text it had, and none that was added later. A text that has been replaced since
+   * comes with its validTo. Memories that were forgotten or have expired since are not
+   * found.
+   */
   async search(
     query: string,
-    options: Scope & { limit?: number | undefined },
+    options: Scope & { limit?: number | undefined; asOf?: Date | undefined },
   ): Promise<SearchResult[]> {
-    const { limit = 5 } = options;
+    const { limit = 5, asOf } = options;
     const found = await call(() =>
-      this.#native.search(string("query", query), scope(options), count("limit", limit)),
+      this.#native.search(
+        string("query", query),
+        scope(options),
+        count("limit", limit),
+        time("asOf", asOf),
+      ),
     );
     return found.map(({ record, score }) => ({ record: toRecord(record), score }));
   }
@@ -429,7 +441,7 @@ export class Memory {
         json(metadata),
         source,
         expiresAt === undefined,
-        time(expiresAt),
+        time("expiresAt", expiresAt),
       ),
     );
     return record && toRecord(record);
@@ -527,10 +539,10 @@ function count(name: string, value: number): number {
   return value;
 }
 
-function time(value: Date | null | undefined): number | undefined {
+function time(name: string, value: Date | null | undefined): number | undefined {
   if (value == null) return undefined;
   if (!(value instanceof Date) || Number.isNaN(value.getTime())) {
-    throw new InvalidError("expiresAt must be a valid Date");
+    throw new InvalidError(`${name} must be a valid Date`);
   }
   return value.getTime();
 }
@@ -623,7 +635,12 @@ interface NativeMemory {
     scope: Scope,
     useModel: boolean,
   ): Promise<{ kept: NativeRecord; removed: NativeRecord[] }[]>;
-  search(query: string, scope: Scope, limit: number): Promise<{ record: NativeRecord; score: number }[]>;
+  search(
+    query: string,
+    scope: Scope,
+    limit: number,
+    asOf?: number,
+  ): Promise<{ record: NativeRecord; score: number }[]>;
   get(id: string, scope: Scope): Promise<NativeRecord | null>;
   recent(scope: Scope, limit?: number): Promise<NativeRecord[]>;
   history(id: string, scope: Scope): Promise<NativeRecord[]>;

@@ -2,8 +2,17 @@
 
 mod closable;
 mod in_memory;
-// Postgres does part of this in SQL, and Redis does not need all of it.
-#[cfg_attr(not(any(feature = "mongodb", feature = "mysql", feature = "sqlite")), allow(dead_code))]
+// No store needs all of it.
+#[cfg_attr(
+    not(all(
+        feature = "mongodb",
+        feature = "mysql",
+        feature = "postgres",
+        feature = "redis",
+        feature = "sqlite"
+    )),
+    allow(dead_code, unused_imports)
+)]
 mod index;
 #[cfg(feature = "mongodb")]
 mod mongodb;

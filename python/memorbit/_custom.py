@@ -12,8 +12,8 @@ class CustomStore(ABC):
 
     Every method that takes a scope must enforce it inside the database query:
     the user_id must match, and the agent_id must be null or match. A record
-    outside the scope is treated like one that does not exist. Only history
-    returns replaced versions; everything else sees current ones.
+    outside the scope is treated like one that does not exist. Only history and
+    search_as_of return replaced versions; everything else sees current ones.
 
     A record whose expires_at has passed is also treated like one that does not
     exist, except by history and the methods that delete.
@@ -76,6 +76,31 @@ class CustomStore(ABC):
         do. Override it to use an index in your database.
         """
         return rank_records(self.recent(scope, None), query, embedding, limit)
+
+    def search_as_of(
+        self,
+        scope: Scope,
+        query: str,
+        embedding: list[float] | None,
+        limit: int,
+        as_of: datetime,
+    ) -> list[SearchResult]:
+        """Like search, but among the versions that were current at a time in the past.
+
+        A record that was added later is not found. Neither is one that has been
+        deleted or has expired since.
+
+        This default reads the whole scope, and the history of each record that has
+        changed since.
+        """
+        found = []
+        for record in self.recent(scope, None):
+            if record.valid_from <= as_of:
+                found.append(record)
+            elif record.created_at <= as_of:
+                versions = self.history(record.id, scope)
+                found += [old for old in versions if old.valid_from <= as_of][:1]
+        return rank_records(found, query, embedding, limit)
 
     def close(self) -> None:
         """Release connections. Memory.close() calls this once."""

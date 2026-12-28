@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
@@ -56,6 +57,59 @@ impl Contents {
 impl InMemoryStore {
     fn lock(&self) -> MutexGuard<'_, Contents> {
         self.contents.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Searches the present, or what was current at a time in the past.
+    fn search_at(
+        &self,
+        scope: &Scope,
+        query: &str,
+        embedding: Option<&[f32]>,
+        limit: usize,
+        as_of: Option<DateTime<Utc>>,
+    ) -> Result<Vec<SearchResult>> {
+        let contents = self.lock();
+        let versions = contents.unexpired(scope).filter_map(|entry| match as_of {
+            Some(time) if !entry.current.was_current(time) => {
+                let old = entry.replaced.iter().find(|version| version.was_current(time))?;
+                Some((old, Cow::Owned(count_words(&old.text))))
+            }
+            _ => Some((&entry.current, Cow::Borrowed(&entry.words))),
+        });
+        let versions: Vec<_> = versions.collect();
+        let words = versions.iter().map(|(_, words)| u64::from(words.1)).sum();
+        let bm25 = Bm25::new(versions.len(), words);
+        let mut keyword = vec![0.0; versions.len()];
+        for word in query_words(query) {
+            let (places, hits): (Vec<_>, Vec<_>) = versions
+                .iter()
+                .enumerate()
+                .filter_map(|(i, (_, words))| Some((i, (*words.0.get(&word)?, words.1))))
+                .unzip();
+            for (i, gain) in places.into_iter().zip(bm25.score(hits.into_iter())) {
+                keyword[i] += gain;
+            }
+        }
+        let best = keyword.iter().copied().fold(f64::MIN_POSITIVE, f64::max);
+        let mut scored: Vec<_> = versions
+            .into_iter()
+            .zip(keyword)
+            .map(|((record, _), keyword)| {
+                let theirs = record.embedding.as_deref();
+                let similarity =
+                    embedding.map(|ours| theirs.map_or(0.0, |theirs| cosine(ours, theirs)));
+                (combine(similarity, keyword / best), record)
+            })
+            .filter(|&(score, _)| score > 0.0)
+            .collect();
+        scored.sort_unstable_by(|(a_score, a), (b_score, b)| {
+            let newest_first = (b.created_at, &b.id).cmp(&(a.created_at, &a.id));
+            b_score.total_cmp(a_score).then(newest_first)
+        });
+        scored.truncate(limit);
+        let result =
+            |(score, record): (f64, &Record)| SearchResult { record: record.clone(), score };
+        Ok(scored.into_iter().map(result).collect())
     }
 }
 
@@ -144,39 +198,17 @@ impl Store for InMemoryStore {
         embedding: Option<&[f32]>,
         limit: usize,
     ) -> Result<Vec<SearchResult>> {
-        let contents = self.lock();
-        let entries: Vec<_> = contents.unexpired(scope).collect();
-        let bm25 = Bm25::new(entries.len(), entries.iter().map(|e| u64::from(e.words.1)).sum());
-        let mut keyword = vec![0.0; entries.len()];
-        for word in query_words(query) {
-            let (places, hits): (Vec<_>, Vec<_>) = entries
-                .iter()
-                .enumerate()
-                .filter_map(|(i, entry)| Some((i, (*entry.words.0.get(&word)?, entry.words.1))))
-                .unzip();
-            for (i, gain) in places.into_iter().zip(bm25.score(hits.into_iter())) {
-                keyword[i] += gain;
-            }
-        }
-        let best = keyword.iter().copied().fold(f64::MIN_POSITIVE, f64::max);
-        let mut scored: Vec<_> = entries
-            .into_iter()
-            .zip(keyword)
-            .map(|(Entry { current, .. }, keyword)| {
-                let theirs = current.embedding.as_deref();
-                let similarity =
-                    embedding.map(|ours| theirs.map_or(0.0, |theirs| cosine(ours, theirs)));
-                (combine(similarity, keyword / best), current)
-            })
-            .filter(|&(score, _)| score > 0.0)
-            .collect();
-        scored.sort_unstable_by(|(a_score, a), (b_score, b)| {
-            let newest_first = (b.created_at, &b.id).cmp(&(a.created_at, &a.id));
-            b_score.total_cmp(a_score).then(newest_first)
-        });
-        scored.truncate(limit);
-        let result =
-            |(score, record): (f64, &Record)| SearchResult { record: record.clone(), score };
-        Ok(scored.into_iter().map(result).collect())
+        self.search_at(scope, query, embedding, limit, None)
+    }
+
+    fn search_as_of(
+        &self,
+        scope: &Scope,
+        query: &str,
+        embedding: Option<&[f32]>,
+        limit: usize,
+        as_of: DateTime<Utc>,
+    ) -> Result<Vec<SearchResult>> {
+        self.search_at(scope, query, embedding, limit, Some(as_of))
     }
 }

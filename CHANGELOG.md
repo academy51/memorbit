@@ -14,6 +14,9 @@ Changes that users will notice, newest first. Versions follow
 - `memorbit-server`, a memory connector to host for claude.ai, ChatGPT and other apps on
   the web. People sign in with Google or another OpenID Connect provider, and each
   reaches only their own memories.
+- `search` takes `as_of`, a past time, and finds what was known then. In Rust it is
+  `search_as_of`, in JavaScript the option `asOf`. It works with the memories you already
+  have. Forgotten memories stay gone.
 
 ## 0.0.1 (2026-12-28)
 

@@ -116,11 +116,22 @@ class AsyncMemory:
         )
 
     async def search(
-        self, query: str, *, user_id: str, agent_id: str | None = None, limit: int = 5
+        self,
+        query: str,
+        *,
+        user_id: str,
+        agent_id: str | None = None,
+        limit: int = 5,
+        as_of: datetime | None = None,
     ) -> list[SearchResult]:
         """See Memory.search."""
         return await self._run(
-            self._memory.search, query, user_id=user_id, agent_id=agent_id, limit=limit
+            self._memory.search,
+            query,
+            user_id=user_id,
+            agent_id=agent_id,
+            limit=limit,
+            as_of=as_of,
         )
 
     async def get(self, id: str, *, user_id: str, agent_id: str | None = None) -> Record | None:

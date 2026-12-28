@@ -9,7 +9,7 @@ use mongodb::error::{ErrorKind, WriteFailure};
 use mongodb::options::{ClientOptions, Hint};
 use mongodb::sync::{Client, Collection, Database};
 
-use super::index::{Entry, Member, QuerySketch, Shortlist};
+use super::index::{Entry, Member, Past, QuerySketch, Shortlist};
 use super::{index, pack, unpack};
 use crate::ranking::query_words;
 use crate::{
@@ -161,6 +161,25 @@ impl MongoStore {
         Ok(members)
     }
 
+    /// The versions that were current at a past time and have been replaced since.
+    fn replaced(&self, scope: &Scope, as_of: DateTime<Utc>) -> Result<Vec<Record>> {
+        let time = as_of.timestamp_micros();
+        let then = doc! { "valid_from": { "$lte": time }, "valid_to": { "$gt": time } };
+        let mut filter = visible(scope);
+        filter.insert("created_at", doc! { "$lte": time });
+        filter.insert("valid_from", doc! { "$gt": time });
+        let fields = doc! { "user_id": 1, "agent_id": 1, "created_at": 1, "history": { "$elemMatch": then } };
+        let mut versions = Vec::new();
+        for document in self.records.find(filter).projection(fields).run()? {
+            let document = document?;
+            // $elemMatch leaves the first one that fits, and there is only one.
+            let Ok([old, ..]) = document.get_array("history").map(Vec::as_slice) else { continue };
+            let old = old.as_document().ok_or_else(|| unreadable("history"))?;
+            versions.push(to_version(old, &owner(&document)?)?);
+        }
+        Ok(versions)
+    }
+
     /// How many memories and words there are in scope.
     fn totals(&self, scope: &Scope) -> Result<(usize, u64)> {
         let group = doc! { "_id": null, "n": { "$sum": 1 }, "words": { "$sum": "$word_count" } };
@@ -176,6 +195,80 @@ impl MongoStore {
             _ => Err(unreadable(name)),
         };
         Ok((total("n")? as usize, total("words")? as u64))
+    }
+
+    /// Searches the present, or what was current at a time in the past.
+    fn search_at(
+        &self,
+        scope: &Scope,
+        query: &str,
+        embedding: Option<&[f32]>,
+        limit: usize,
+        as_of: Option<DateTime<Utc>>,
+    ) -> Result<Vec<SearchResult>> {
+        self.catch_up(scope)?;
+        // A search by words needs only the memories that have one of them.
+        let sketch = QuerySketch::new(embedding);
+        let (mut found, totals) = match (embedding, as_of) {
+            (None, None) => (Numbered::default(), Some(self.totals(scope)?)),
+            _ => (self.members(scope, &sketch)?, None),
+        };
+        let words = query_words(query);
+        let mut hits = Vec::new();
+        for word in &words {
+            // This returns what is in the index, without reading the memories.
+            let entries = self
+                .records
+                .clone_with_type::<RawDocumentBuf>()
+                .find(doc! { "words.key": { "$in": index::scope_keys(scope, word) }, "found_until": not_expired() })
+                .hint(Hint::Keys(words_index()))
+                .return_key(true)
+                .batch_size(BATCH)
+                .run()?;
+            let mut of_word = Vec::new();
+            for entry in entries {
+                let entry = entry?;
+                let count = entry.get_i64("words.count").map_err(Error::storage)?;
+                of_word.push((found.number(&entry, 0.0)?, count as u32));
+            }
+            hits.push(of_word);
+        }
+        let Numbered { numbers, mut members } = found;
+        let past = match as_of {
+            None => Past::default(),
+            Some(as_of) => {
+                let replaced = self.replaced(scope, as_of)?.into_iter();
+                let replaced =
+                    replaced.filter_map(|record| Some((*numbers.get(&record.id)?, record)));
+                Past::new(as_of, replaced.collect(), &mut members, &sketch)
+            }
+        };
+        let mut shortlist = match totals {
+            None => Shortlist::new(members),
+            Some((records, words)) => Shortlist::with_totals(members, records, words),
+        };
+        for (word, mut hits) in words.iter().zip(hits) {
+            hits.extend(past.hits(word));
+            shortlist.add_word(&hits);
+        }
+        let candidates = shortlist.best(index::candidates(limit, embedding), embedding.is_some());
+
+        let ids: HashMap<_, _> = numbers.into_iter().map(|(id, number)| (number, id)).collect();
+        let names: Vec<_> =
+            candidates.iter().map(|found| &ids[&past.current(found.number)]).collect();
+        let mut records = HashMap::new();
+        if !names.is_empty() {
+            let mut filter = visible(scope);
+            filter.insert("_id", doc! { "$in": names });
+            let found =
+                self.records.find(filter).projection(doc! { "history": 0, "words": 0 }).run()?;
+            for document in found {
+                let record = to_record(&document?)?;
+                records.insert(record.id.clone(), record);
+            }
+        }
+        past.settle(self, scope, records.values_mut())?;
+        Ok(index::rank_found(candidates, records, &ids, &past, embedding, limit))
     }
 }
 
@@ -347,55 +440,18 @@ impl Store for MongoStore {
         embedding: Option<&[f32]>,
         limit: usize,
     ) -> Result<Vec<SearchResult>> {
-        self.catch_up(scope)?;
-        // A search by words needs only the memories that have one of them.
-        let (mut found, totals) = match embedding {
-            None => (Numbered::default(), Some(self.totals(scope)?)),
-            Some(_) => (self.members(scope, &QuerySketch::new(embedding))?, None),
-        };
-        let mut hits = Vec::new();
-        for word in query_words(query) {
-            // This returns what is in the index, without reading the memories.
-            let entries = self
-                .records
-                .clone_with_type::<RawDocumentBuf>()
-                .find(doc! { "words.key": { "$in": index::scope_keys(scope, &word) }, "found_until": not_expired() })
-                .hint(Hint::Keys(words_index()))
-                .return_key(true)
-                .batch_size(BATCH)
-                .run()?;
-            let mut of_word = Vec::new();
-            for entry in entries {
-                let entry = entry?;
-                let count = entry.get_i64("words.count").map_err(Error::storage)?;
-                of_word.push((found.number(&entry, 0.0)?, count as u32));
-            }
-            hits.push(of_word);
-        }
-        let Numbered { numbers, members } = found;
-        let mut shortlist = match totals {
-            None => Shortlist::new(members),
-            Some((records, words)) => Shortlist::with_totals(members, records, words),
-        };
-        for hits in &hits {
-            shortlist.add_word(hits);
-        }
-        let candidates = shortlist.best(index::candidates(limit, embedding), embedding.is_some());
+        self.search_at(scope, query, embedding, limit, None)
+    }
 
-        let ids: HashMap<_, _> = numbers.into_iter().map(|(id, number)| (number, id)).collect();
-        let names: Vec<_> = candidates.iter().map(|found| &ids[&found.number]).collect();
-        let mut records = HashMap::new();
-        if !names.is_empty() {
-            let mut filter = visible(scope);
-            filter.insert("_id", doc! { "$in": names });
-            let found =
-                self.records.find(filter).projection(doc! { "history": 0, "words": 0 }).run()?;
-            for document in found {
-                let record = to_record(&document?)?;
-                records.insert(record.id.clone(), record);
-            }
-        }
-        Ok(index::rank_found(candidates, records, &ids, embedding, limit))
+    fn search_as_of(
+        &self,
+        scope: &Scope,
+        query: &str,
+        embedding: Option<&[f32]>,
+        limit: usize,
+        as_of: DateTime<Utc>,
+    ) -> Result<Vec<SearchResult>> {
+        self.search_at(scope, query, embedding, limit, Some(as_of))
     }
 }
 
@@ -478,7 +534,13 @@ fn version_fields(record: &Record) -> Result<Document> {
 }
 
 fn to_record(document: &Document) -> Result<Record> {
-    let owner = Record {
+    let expires_at = optional_time(document, "expires_at")?;
+    Ok(Record { expires_at, ..to_version(document, &owner(document)?)? })
+}
+
+/// Reads what is the same in every version of a memory.
+fn owner(document: &Document) -> Result<Record> {
+    Ok(Record {
         id: text(document, "_id")?,
         user_id: text(document, "user_id")?,
         agent_id: optional_text(document, "agent_id"),
@@ -493,9 +555,7 @@ fn to_record(document: &Document) -> Result<Record> {
         valid_from: DateTime::default(),
         valid_to: None,
         expires_at: None,
-    };
-    let expires_at = optional_time(document, "expires_at")?;
-    Ok(Record { expires_at, ..to_version(document, &owner)? })
+    })
 }
 
 /// Reads one version of the memory that `owner` belongs to.

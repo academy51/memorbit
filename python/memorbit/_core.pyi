@@ -221,9 +221,21 @@ class Memory:
         """
 
     def search(
-        self, query: str, *, user_id: str, agent_id: str | None = None, limit: int = 5
+        self,
+        query: str,
+        *,
+        user_id: str,
+        agent_id: str | None = None,
+        limit: int = 5,
+        as_of: datetime | None = None,
     ) -> list[SearchResult]:
-        """Return the memories that best match the query, highest score first."""
+        """Return the memories that best match the query, highest score first.
+
+        With as_of, a time in the past with a time zone, this searches what was known
+        then: each memory with the text it had, and none that was added later. A text
+        that has been replaced since comes with its valid_to. Memories that were
+        forgotten or have expired since are not found.
+        """
 
     def get(self, id: str, *, user_id: str, agent_id: str | None = None) -> Record | None: ...
     def recent(

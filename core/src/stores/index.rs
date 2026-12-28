@@ -14,14 +14,12 @@
 //! compares the best [`candidates`] by their full embeddings. In a scope with no
 //! more records than that, the result is exact.
 
-#[cfg(any(feature = "mongodb", feature = "redis"))]
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-#[cfg(any(feature = "mongodb", feature = "redis"))]
-use crate::ranking::count_words;
-use crate::ranking::{Bm25, combine, cosine};
-#[cfg(any(feature = "mongodb", feature = "redis"))]
-use crate::{Record, Scope, SearchResult};
+use chrono::{DateTime, Utc};
+
+use crate::ranking::{Bm25, combine, cosine, count_words};
+use crate::{Record, Result, Scope, SearchResult, Store};
 
 /// Shorter embeddings are quick to compare in full, and their sketches say little.
 /// Longer ones than any model makes today would not fit in a database index.
@@ -149,22 +147,25 @@ pub(super) fn scope_keys(scope: &Scope, word: &str) -> Vec<i64> {
 
 /// Finishes a search in a store that reads whole records. Those that are gone by
 /// now are missing from `records`.
-#[cfg(any(feature = "mongodb", feature = "redis"))]
+#[cfg(any(feature = "mongodb", feature = "postgres", feature = "redis"))]
 pub(super) fn rank_found(
     candidates: Vec<Candidate>,
     mut records: HashMap<String, Record>,
     ids: &HashMap<i64, String>,
+    past: &Past,
     embedding: Option<&[f32]>,
     limit: usize,
 ) -> Vec<SearchResult> {
+    let mut found = HashMap::new();
     let candidates = candidates.into_iter().filter_map(|candidate| {
-        let record = records.get(ids.get(&candidate.number)?)?;
+        let current = records.remove(ids.get(&past.current(candidate.number))?)?;
+        let record = past.version(candidate.number, current)?;
         let theirs = embedding.and_then(|_| record.embedding.clone());
+        found.insert(candidate.number, record);
         Some((candidate, theirs))
     });
     let ranked = rank_candidates(candidates.collect(), embedding, limit);
-    let result =
-        |(number, score)| Some(SearchResult { record: records.remove(ids.get(&number)?)?, score });
+    let result = |(number, score)| Some(SearchResult { record: found.remove(&number)?, score });
     ranked.into_iter().filter_map(result).collect()
 }
 
@@ -247,6 +248,103 @@ pub(super) fn rank_candidates(
     });
     let scored = scored.filter(|&(score, _)| score > 0.0).collect();
     top(scored, limit).into_iter().map(|(score, candidate)| (candidate.number, score)).collect()
+}
+
+/// Lets a search see the texts that were current at a time in the past.
+///
+/// The index has only current texts. Those that have replaced another since then give
+/// way to the one before, which takes part under a number below zero. The default is
+/// for a search of the present, and changes nothing.
+#[derive(Default)]
+pub(super) struct Past {
+    as_of: Option<DateTime<Utc>>,
+    versions: Vec<PastVersion>,
+}
+
+struct PastVersion {
+    /// The number of the record in the index.
+    current: i64,
+    record: Record,
+    words: HashMap<String, u32>,
+}
+
+impl Past {
+    /// Turns the members of today into those of `as_of`. `replaced` has the versions
+    /// that were current then and no longer are, each with the number of its record.
+    ///
+    /// Read them after the members. A record that changes in between is then in both,
+    /// and not lost.
+    pub fn new(
+        as_of: DateTime<Utc>,
+        replaced: Vec<(i64, Record)>,
+        members: &mut Vec<Member>,
+        sketch_of_query: &QuerySketch,
+    ) -> Self {
+        members.retain(|member| member.created_at <= as_of.timestamp_micros());
+        let mut replaced: HashMap<_, _> = replaced.into_iter().collect();
+        let mut versions = Vec::new();
+        for member in members {
+            // The members are in scope and have not expired, so neither has this.
+            let Some(record) = replaced.remove(&member.number) else { continue };
+            let (words, total) = count_words(&record.text);
+            let theirs = record.embedding.as_deref().and_then(sketch);
+            versions.push(PastVersion { current: member.number, record, words });
+            member.number = -(versions.len() as i64);
+            member.words = total;
+            member.similarity = sketch_of_query.similarity(theirs.as_deref());
+        }
+        Self { as_of: Some(as_of), versions }
+    }
+
+    /// The past texts with a word, and how often it occurs there.
+    pub fn hits(&self, word: &str) -> impl Iterator<Item = (i64, u32)> {
+        let numbers = (1..).map(|i: i64| -i);
+        numbers.zip(&self.versions).filter_map(move |(i, v)| Some((i, *v.words.get(word)?)))
+    }
+
+    /// The number that the index has for the record of a member.
+    pub fn current(&self, number: i64) -> i64 {
+        self.get(number).map_or(number, |version| version.current)
+    }
+
+    /// The embedding of a past version, which the index doesn't have.
+    pub fn embedding(&self, number: i64) -> Option<&[f32]> {
+        self.get(number)?.record.embedding.as_deref()
+    }
+
+    /// Reads the past version of records that got a new text after `replaced` was read.
+    /// Takes the current records that a search has found.
+    #[cfg(any(feature = "mongodb", feature = "mysql", feature = "postgres", feature = "redis"))]
+    pub fn settle<'a>(
+        &self,
+        store: &dyn Store,
+        scope: &Scope,
+        found: impl Iterator<Item = &'a mut Record>,
+    ) -> Result<()> {
+        let Some(as_of) = self.as_of else { return Ok(()) };
+        let known: HashSet<_> = self.versions.iter().map(|v| v.record.id.as_str()).collect();
+        for record in found.filter(|record| record.valid_from > as_of) {
+            if !known.contains(record.id.as_str()) {
+                let versions = store.history(&record.id, scope)?;
+                if let Some(old) = versions.into_iter().find(|v| v.was_current(as_of)) {
+                    *record = old;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The version that a member stands for. Takes its current record.
+    pub fn version(&self, number: i64, current: Record) -> Option<Record> {
+        match self.get(number) {
+            Some(version) => Some(version.record.clone()),
+            None => Some(current).filter(|r| self.as_of.is_none_or(|time| r.valid_from <= time)),
+        }
+    }
+
+    fn get(&self, number: i64) -> Option<&PastVersion> {
+        self.versions.get(usize::try_from(-1 - number).ok()?)
+    }
 }
 
 /// The highest scores first, and the newest first where they are equal.
