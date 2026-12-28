@@ -68,7 +68,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: cargo test --locked -p memorbit
       - run: >-
-          pip install pytest "psycopg[binary]" "pymysql[rsa]" redis pymongo
+          pip install pytest "psycopg[binary]" "pymysql[rsa]" redis pymongo casbin
           "a2a-sdk[http-server]" ".[langchain,langgraph,a2a,mcp,server]"
       - run: python -m pytest -rs
         env:
@@ -147,6 +147,9 @@ jobs:
       MEMORBIT_TEST_REDIS: redis://127.0.0.1:6379/0
       MEMORBIT_TEST_MONGODB: mongodb://127.0.0.1:27017/test
       MEMORBIT_TEST_LOCAL_MODEL: "1"
+      MEMORBIT_TEST_OPENFGA: http://127.0.0.1:8180
+      MEMORBIT_TEST_OPA: http://127.0.0.1:8181
+      MEMORBIT_TEST_CERBOS: http://127.0.0.1:3592
     steps:
       - uses: actions/checkout@v7
         with:
@@ -158,13 +161,21 @@ jobs:
       # Supabase has these roles for visitors and signed-in users.
       - run: psql "$MEMORBIT_TEST_POSTGRES" -c "CREATE ROLE anon NOLOGIN" -c "CREATE ROLE authenticated NOLOGIN"
       - run: cargo test --locked -p memorbit
+      # The access systems that examples/access has policies for.
+      - run: |
+          docker run -d -p 8180:8080 openfga/openfga:v1.23.1 run
+          docker run -d -p 8181:8181 openpolicyagent/opa:1.23.3 run --server --addr 0.0.0.0:8181
+          docker run -d -p 3592:3592 -v "$PWD/examples/access/cerbos:/policies" ghcr.io/cerbos/cerbos:0.58.0
+          for url in localhost:8180/healthz localhost:8181/health localhost:3592/_cerbos/health; do
+            curl -sf --retry 30 --retry-delay 1 --retry-all-errors "http://$url"
+          done
       # With this built, pytest also runs the Node.js tests on every server.
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
       - run: npm ci
       - run: >-
-          pip install pytest "psycopg[binary]" "pymysql[rsa]" redis pymongo
+          pip install pytest "psycopg[binary]" "pymysql[rsa]" redis pymongo casbin
           "a2a-sdk[http-server]" ".[langchain,langgraph,a2a,mcp,server]"
       - run: python -m pytest -rs
 

@@ -664,7 +664,7 @@ impl Store for MySqlStore {
             ),
             |(id, user_id, agent_id, text)| Unembedded {
                 id,
-                scope: Scope { user_id, agent_id },
+                scope: Scope { user_id, agent_id, space: None },
                 text,
             },
         )?)

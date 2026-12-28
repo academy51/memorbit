@@ -1,0 +1,117 @@
+{
+  "schema_version": "1.1",
+  "type_definitions": [
+    {
+      "type": "user",
+      "relations": {},
+      "metadata": null
+    },
+    {
+      "type": "memory_space",
+      "relations": {
+        "member": {
+          "this": {}
+        },
+        "editor": {
+          "this": {}
+        },
+        "can_read": {
+          "union": {
+            "child": [
+              {
+                "computedUserset": {
+                  "relation": "member"
+                }
+              },
+              {
+                "computedUserset": {
+                  "relation": "editor"
+                }
+              }
+            ]
+          }
+        },
+        "can_write": {
+          "computedUserset": {
+            "relation": "editor"
+          }
+        },
+        "can_delete": {
+          "computedUserset": {
+            "relation": "editor"
+          }
+        }
+      },
+      "metadata": {
+        "relations": {
+          "member": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          },
+          "editor": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          },
+          "can_read": {
+            "directly_related_user_types": []
+          },
+          "can_write": {
+            "directly_related_user_types": []
+          },
+          "can_delete": {
+            "directly_related_user_types": []
+          }
+        }
+      }
+    },
+    {
+      "type": "personal_memory",
+      "relations": {
+        "owner": {
+          "this": {}
+        },
+        "can_read": {
+          "computedUserset": {
+            "relation": "owner"
+          }
+        },
+        "can_write": {
+          "computedUserset": {
+            "relation": "owner"
+          }
+        },
+        "can_delete": {
+          "computedUserset": {
+            "relation": "owner"
+          }
+        }
+      },
+      "metadata": {
+        "relations": {
+          "owner": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          },
+          "can_read": {
+            "directly_related_user_types": []
+          },
+          "can_write": {
+            "directly_related_user_types": []
+          },
+          "can_delete": {
+            "directly_related_user_types": []
+          }
+        }
+      }
+    }
+  ]
+}

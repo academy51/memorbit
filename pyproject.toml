@@ -47,7 +47,7 @@ elasticsearch = ["elasticsearch>=8.12"]
 opensearch = ["opensearch-py>=2.4"]
 dynamodb = ["boto3>=1.34"]
 cosmosdb = ["azure-cosmos>=4.9"]
-dev = ["pytest>=8", "psycopg[binary]>=3.2", "pymysql[rsa]>=1.1", "redis>=5", "pymongo>=4.9"]
+dev = ["pytest>=8", "psycopg[binary]>=3.2", "pymysql[rsa]>=1.1", "redis>=5", "pymongo>=4.9", "casbin>=1.30"]
 
 [tool.maturin]
 manifest-path = "python/Cargo.toml"

@@ -1,5 +1,6 @@
 from ._async import AsyncMemory
 from ._core import (
+    AccessDenied,
     Changes,
     InMemoryStore,
     Memory,
@@ -15,6 +16,7 @@ from ._core import (
 )
 from ._custom import CustomStore
 from ._models import (
+    Access,
     EmbeddingModel,
     Learned,
     Merged,
@@ -26,6 +28,8 @@ from ._models import (
 )
 
 __all__ = [
+    "Access",
+    "AccessDenied",
     "AsyncMemory",
     "Changes",
     "CustomStore",

@@ -1,8 +1,8 @@
 # How memorbit is built
 
 memorbit is a library that runs inside your app. It needs no server of its own, no
-background job and no network call except to the database, embedding model and language
-model that you pass in.
+background job and no network call except to the database, embedding model, language
+model and access system that you pass in.
 
 ```text
  your app or agent
@@ -92,6 +92,11 @@ What was dropped, and why, comes back to you in `skipped`.
 - A memory that belongs to someone else behaves exactly like one that doesn't exist.
 - The same tests for this run on every database.
 - The framework connections take the user from your code. The model never sees or picks it.
+
+A shared space is kept apart in the same way: in the database it is one more owner, with a
+name that no user can have. Before a call reaches the store, the core asks your
+[access check](access.md) whether the user may do that. All three languages go through that
+one place, `core/src/access.rs`.
 
 memorbit trusts the `user_id` you give it. [Security](security.md) says what stays your job.
 

@@ -427,7 +427,7 @@ impl Store for MongoStore {
                     Ok::<_, Error>(document.get_str(name).map_err(Error::storage)?.to_owned())
                 };
                 let agent_id = optional_text(&document, "agent_id");
-                let scope = Scope { user_id: text("user_id")?, agent_id };
+                let scope = Scope { user_id: text("user_id")?, agent_id, space: None };
                 Ok(Unembedded { id: text("_id")?, scope, text: text("text")? })
             })
             .collect()

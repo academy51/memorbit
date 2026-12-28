@@ -743,7 +743,11 @@ impl Store for RedisStore {
                         if record.embedding.is_none() && !record.is_expired(now) {
                             missing.push(Unembedded {
                                 id: record.id,
-                                scope: Scope { user_id: record.user_id, agent_id: record.agent_id },
+                                scope: Scope {
+                                    user_id: record.user_id,
+                                    agent_id: record.agent_id,
+                                    space: None,
+                                },
                                 text: record.text,
                             });
                         }

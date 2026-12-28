@@ -11,6 +11,7 @@
 //! # Ok::<(), memorbit::Error>(())
 //! ```
 
+mod access;
 mod error;
 mod learn;
 #[cfg(feature = "local-embedder")]
@@ -22,6 +23,7 @@ pub mod stores;
 #[doc(hidden)] // Public only for the stores written in Python.
 pub mod words;
 
+pub use access::{Access, AccessCheck, Action};
 pub use error::{BoxError, Error, Result};
 pub use learn::{Learned, Merged, Message, SkipReason, Skipped};
 #[cfg(feature = "local-embedder")]

@@ -8,7 +8,7 @@ from typing import Any, Literal
 from typing_extensions import Self
 
 from ._custom import CustomStore
-from ._models import Learned, Merged, Record, Revision, SearchResult
+from ._models import Access, Learned, Merged, Record, Revision, SearchResult
 
 class Changes:
     """What an update changes. Pass it to Record.revise."""
@@ -46,6 +46,12 @@ def shortlist(
 def rank_shortlist(
     found: list[tuple[Record, float]], embedding: list[float] | None, limit: int
 ) -> list[SearchResult]: ...
+
+class AccessDenied(Exception):
+    """The access check said no, or it failed. Then __cause__ is what it raised.
+
+    Nothing was read or changed.
+    """
 
 class ModelError(Exception):
     """The language model's answer cannot be used, or the local embedding model cannot
@@ -139,9 +145,7 @@ class MongoDBStore(Store):
     indexes exist and the user may not create them.
     """
 
-    def __new__(
-        cls, url: str, *, max_connections: int = 10, create_index: bool = True
-    ) -> Self: ...
+    def __new__(cls, url: str, *, max_connections: int = 10, create_index: bool = True) -> Self: ...
 
 class Memory:
     """Long-term memory for agents, scoped by user and, optionally, by agent.
@@ -165,6 +169,15 @@ class Memory:
     first call and then one call an hour also delete, for every user, what expired
     longer ago than that. If that fails, the call itself still succeeds. None keeps
     them until you call forget_expired.
+
+    access is asked before every call for a user, also about their own memories. It is
+    a function that gets an Access and returns True to allow it. memorbit.access has
+    ready-made ones for OpenFGA, Cerbos, Casbin and Open Policy Agent. If it returns
+    False or raises, the call raises AccessDenied. forget_expired and embed_missing are
+    for no one user, so they don't ask.
+
+    With access, users can share memories: pass space, such as the name of a team, to
+    use that space's memories instead of the user's own. user_id is then who asks.
     """
 
     def __new__(
@@ -176,6 +189,7 @@ class Memory:
         model: Callable[[str], str] | None = None,
         keep_sources: bool = False,
         keep_expired: timedelta | None = ...,
+        access: Callable[[Access], bool] | None = None,
     ) -> Self: ...
     def add(
         self,
@@ -187,6 +201,7 @@ class Memory:
         source: str | None = None,
         id: str | None = None,
         expires_at: datetime | None = None,
+        space: str | None = None,
     ) -> Record:
         """Store a memory. Without agent_id, all of the user's agents share it.
 
@@ -208,6 +223,7 @@ class Memory:
         agent_id: str | None = None,
         metadata: Mapping[str, Any] | None = None,
         instructions: str | None = None,
+        space: str | None = None,
     ) -> Learned:
         """Pick out what the user said about themselves and save what is new.
 
@@ -230,7 +246,12 @@ class Memory:
         """
 
     def merge_duplicates(
-        self, *, user_id: str, agent_id: str | None = None, use_model: bool = False
+        self,
+        *,
+        user_id: str,
+        agent_id: str | None = None,
+        use_model: bool = False,
+        space: str | None = None,
     ) -> list[Merged]:
         """Turn memories that say the same thing into one, and return what was done.
 
@@ -251,6 +272,7 @@ class Memory:
         agent_id: str | None = None,
         limit: int = 5,
         as_of: datetime | None = None,
+        space: str | None = None,
     ) -> list[SearchResult]:
         """Return the memories that best match the query, highest score first.
 
@@ -260,13 +282,32 @@ class Memory:
         forgotten or have expired since are not found.
         """
 
-    def get(self, id: str, *, user_id: str, agent_id: str | None = None) -> Record | None: ...
+    def get(
+        self,
+        id: str,
+        *,
+        user_id: str,
+        agent_id: str | None = None,
+        space: str | None = None,
+    ) -> Record | None: ...
     def recent(
-        self, *, user_id: str, agent_id: str | None = None, limit: int | None = None
+        self,
+        *,
+        user_id: str,
+        agent_id: str | None = None,
+        limit: int | None = None,
+        space: str | None = None,
     ) -> list[Record]:
         """Return memories newest first."""
 
-    def history(self, id: str, *, user_id: str, agent_id: str | None = None) -> list[Record]:
+    def history(
+        self,
+        id: str,
+        *,
+        user_id: str,
+        agent_id: str | None = None,
+        space: str | None = None,
+    ) -> list[Record]:
         """Return every version of a memory, newest first. The first is the current one."""
 
     def update(
@@ -279,6 +320,7 @@ class Memory:
         metadata: Mapping[str, Any] | None = None,
         source: str | None = None,
         expires_at: datetime | EllipsisType | None = ...,
+        space: str | None = None,
     ) -> Record | None:
         """Change what you pass and keep the rest. Return None if not in scope.
 
@@ -286,14 +328,36 @@ class Memory:
         replaced metadata is not kept. Pass expires_at=None to make a memory last.
         """
 
-    def forget(self, id: str, *, user_id: str, agent_id: str | None = None) -> bool:
+    def forget(
+        self,
+        id: str,
+        *,
+        user_id: str,
+        agent_id: str | None = None,
+        space: str | None = None,
+    ) -> bool:
         """Permanently delete one memory and its history. Return whether it existed in scope."""
 
-    def forget_agent(self, *, user_id: str, agent_id: str) -> int:
+    def forget_agent(
+        self,
+        *,
+        user_id: str,
+        agent_id: str,
+        space: str | None = None,
+    ) -> int:
         """Permanently delete one agent's own memories of a user, keeping shared ones."""
 
     def forget_user(self, *, user_id: str) -> int:
-        """Permanently delete everything about a user, across all agents."""
+        """Permanently delete all of a user's own memories, across all agents.
+
+        What they added to spaces stays.
+        """
+
+    def forget_space(self, *, space: str, user_id: str) -> int:
+        """Permanently delete everything in a space, across all agents.
+
+        user_id is who asks for it.
+        """
 
     def forget_expired(self) -> int:
         """Permanently delete all memories that have expired, of every user, now.

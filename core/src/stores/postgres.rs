@@ -494,7 +494,7 @@ impl Store for PostgresStore {
              WHERE embedding IS NULL {LIVE}"
         );
         let found = |row: &Row| {
-            let scope = Scope { user_id: row.try_get(1)?, agent_id: row.try_get(2)? };
+            let scope = Scope { user_id: row.try_get(1)?, agent_id: row.try_get(2)?, space: None };
             Ok(Unembedded { id: row.try_get(0)?, scope, text: row.try_get(3)? })
         };
         self.run(&sql, &[])?.iter().map(found).collect()

@@ -104,7 +104,8 @@ impl Store for PythonStore {
                 .try_iter()?
                 .map(|record| {
                     let record = from_record(&record?)?;
-                    let scope = Scope { user_id: record.user_id, agent_id: record.agent_id };
+                    let scope =
+                        Scope { user_id: record.user_id, agent_id: record.agent_id, space: None };
                     Ok(Unembedded { id: record.id, scope, text: record.text })
                 })
                 .collect()

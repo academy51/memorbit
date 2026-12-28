@@ -1,0 +1,29 @@
+# For Cerbos. The roles and teams of a user come from the principal function.
+apiVersion: api.cerbos.dev/v1
+resourcePolicy:
+  resource: memory
+  version: default
+  rules:
+    # Everyone may use their own memories.
+    - actions: ["read", "write", "delete"]
+      effect: EFFECT_ALLOW
+      roles: ["*"]
+      condition:
+        match:
+          expr: R.attr.owner == P.id
+
+    # Members of a team may read what it shares.
+    - actions: ["read"]
+      effect: EFFECT_ALLOW
+      roles: ["member", "editor"]
+      condition:
+        match:
+          expr: R.attr.space in P.attr.teams
+
+    # Editors may do everything there.
+    - actions: ["write", "delete"]
+      effect: EFFECT_ALLOW
+      roles: ["editor"]
+      condition:
+        match:
+          expr: R.attr.space in P.attr.teams

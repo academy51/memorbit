@@ -8,19 +8,29 @@ pub type Metadata = serde_json::Map<String, serde_json::Value>;
 ///
 /// With an agent, the scope covers that agent's own memories and the user's
 /// shared ones. Without one, it covers only the shared ones.
+///
+/// With a space, the scope covers the memories of that space instead of the user's own,
+/// and the user is the one who asks. That needs a [`Memory`](crate::Memory) with an
+/// access check. Stores never see a space: to them, it is one more user.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scope {
     pub user_id: String,
     pub agent_id: Option<String>,
+    pub space: Option<String>,
 }
 
 impl Scope {
     pub fn user(user_id: impl Into<String>) -> Self {
-        Self { user_id: user_id.into(), agent_id: None }
+        Self { user_id: user_id.into(), agent_id: None, space: None }
     }
 
     pub fn agent(user_id: impl Into<String>, agent_id: impl Into<String>) -> Self {
-        Self { user_id: user_id.into(), agent_id: Some(agent_id.into()) }
+        Self { user_id: user_id.into(), agent_id: Some(agent_id.into()), space: None }
+    }
+
+    /// The same user and agent, in a space that is shared with others.
+    pub fn in_space(self, space: impl Into<String>) -> Self {
+        Self { space: Some(space.into()), ..self }
     }
 
     pub fn contains(&self, record: &Record) -> bool {
@@ -54,6 +64,11 @@ pub struct Record {
 }
 
 impl Record {
+    /// The shared space that the memory belongs to. `None` if it is a user's own.
+    pub fn space(&self) -> Option<&str> {
+        crate::access::space_of(&self.user_id)
+    }
+
     pub fn is_expired(&self, now: DateTime<Utc>) -> bool {
         self.expires_at.is_some_and(|end| end <= now)
     }

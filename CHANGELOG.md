@@ -5,7 +5,14 @@ Changes that users will notice, newest first. Versions follow
 
 ## Unreleased
 
-Nothing yet.
+- Memories that several users share: pass `space`, such as the name of a team. Whether the
+  user may is up to your own access system.
+- `Memory(access=...)` asks a function of yours before every call, and refuses with
+  `AccessDenied` unless it says yes. `memorbit.access` asks OpenFGA, Cerbos, Casbin or Open
+  Policy Agent. In JavaScript, `access` takes your own function.
+- `SharedMemoryTools` gives an agent the memories of a space.
+- User ids can't start with `memorbit:space:` any more.
+- In Rust, `Scope` has a new field, `space`.
 
 ## 0.0.2 (2026-12-28)
 

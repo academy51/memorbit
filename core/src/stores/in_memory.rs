@@ -196,7 +196,11 @@ impl Store for InMemoryStore {
         let missing = records.filter(|r| r.embedding.is_none() && !r.is_expired(now));
         let found = missing.map(|record| Unembedded {
             id: record.id.clone(),
-            scope: Scope { user_id: record.user_id.clone(), agent_id: record.agent_id.clone() },
+            scope: Scope {
+                user_id: record.user_id.clone(),
+                agent_id: record.agent_id.clone(),
+                space: None,
+            },
             text: record.text.clone(),
         });
         Ok(found.collect())

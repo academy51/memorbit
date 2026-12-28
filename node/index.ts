@@ -26,7 +26,26 @@ const native = createRequire(import.meta.url)("./memorbit.node") as Native;
 export interface Scope {
   userId: string;
   agentId?: string | null | undefined;
+  /**
+   * Use the memories of this shared space, such as a team, instead of the user's own.
+   * userId is then who asks. Needs {@link MemoryOptions.access}.
+   */
+  space?: string | null | undefined;
 }
+
+/** What someone wants to do, as an {@link AccessCheck} gets it. */
+export interface Access {
+  /** Who asks. */
+  userId: string;
+  /** A call that does several things asks about each: update needs read and write. */
+  action: "read" | "write" | "delete";
+  /** The shared space they want to use, or null for their own memories. */
+  space: string | null;
+  agentId: string | null;
+}
+
+/** Returns true to allow something. Anything else, or an error, denies it. */
+export type AccessCheck = (access: Access) => boolean | Promise<boolean>;
 
 /** Anything that JSON can hold. */
 export type Metadata = Record<string, unknown>;
@@ -45,6 +64,11 @@ export interface MemoryRecord {
   userId: string;
   /** Null when all the user's agents share this memory. */
   agentId: string | null;
+  /**
+   * The shared space that the memory belongs to. Null if it is a user's own. In a space,
+   * userId is a name that memorbit made for the space.
+   */
+  space: string | null;
   createdAt: Date;
   updatedAt: Date;
   metadata: Metadata;
@@ -121,6 +145,14 @@ export interface MemoryOptions {
   /** Used by {@link Memory.learn}, and by {@link Memory.mergeDuplicates} if you ask it to. */
   model?: Model | undefined;
   /**
+   * Asked before every call for a user, also about their own memories. If it returns
+   * false or fails, the call fails with an {@link AccessDeniedError}. forgetExpired and
+   * embedMissing are for no one user, so they don't ask.
+   *
+   * With it, users can share memories in a {@link Scope.space}.
+   */
+  access?: AccessCheck | undefined;
+  /**
    * Keep the original messages passed as `source`. Off by default, because messages
    * can hold more personal data than facts do.
    */
@@ -172,6 +204,14 @@ export interface LearnOptions extends Scope {
 /** Something passed to memorbit cannot be used, such as an empty userId. */
 export class InvalidError extends Error {
   override name = "InvalidError";
+}
+
+/**
+ * The access check said no, or it failed. The message then says why. Nothing was read or
+ * changed.
+ */
+export class AccessDeniedError extends Error {
+  override name = "AccessDeniedError";
 }
 
 /** The database failed. */
@@ -332,7 +372,7 @@ export class Memory {
   readonly #native: NativeMemory;
 
   constructor(options: MemoryOptions = {}) {
-    const { store = new InMemoryStore(), embedder, model, keepSources = false, keepExpired = 0 } = options;
+    const { store = new InMemoryStore(), embedder, model, access, keepSources = false, keepExpired = 0 } = options;
     const connection = connectionOf(store);
     const isLocal = embedder === "local";
     if (typeof embedder === "string" && !isLocal) {
@@ -355,6 +395,18 @@ export class Memory {
         }
         return answer;
       });
+    const allows =
+      access &&
+      (async (asked: string) => {
+        const answer: unknown = await access(JSON.parse(asked) as Access);
+        if (typeof answer !== "boolean") {
+          throw new TypeError(`the access check must return true or false, not ${kind(answer)}`);
+        }
+        return answer;
+      });
+    if (access !== undefined && typeof access !== "function") {
+      throw new InvalidError(`access must be a function, not ${kind(access)}`);
+    }
     if (keepExpired !== null && !(typeof keepExpired === "number" && keepExpired >= 0)) {
       throw new InvalidError("keepExpired must be null, or milliseconds that are not negative");
     }
@@ -369,6 +421,7 @@ export class Memory {
       isLocal,
       options.embeddingModel,
       ask,
+      allows,
     );
   }
 
@@ -505,18 +558,33 @@ export class Memory {
   }
 
   /** Permanently deletes one agent's own memories of a user, keeping shared ones. */
-  async forgetAgent(options: { userId: string; agentId: string }): Promise<number> {
-    const { userId, agentId } = options;
-    return call(() => this.#native.forgetAgent(string("userId", userId), string("agentId", agentId)));
+  async forgetAgent(options: Scope & { agentId: string }): Promise<number> {
+    string("agentId", options.agentId);
+    return call(() => this.#native.forgetAgent(scope(options)));
   }
 
-  /** Permanently deletes everything about a user, across all agents. */
+  /**
+   * Permanently deletes all of a user's own memories, across all agents. What they added
+   * to spaces stays.
+   */
   async forgetUser(options: { userId: string }): Promise<number> {
     // Someone who passes an agent here means forgetAgent, and would lose the rest.
     if ("agentId" in options) {
       throw new InvalidError("forgetUser deletes the memories of all agents; use forgetAgent for one");
     }
+    if ("space" in options) {
+      throw new InvalidError("forgetUser deletes a user's own memories; use forgetSpace for a space");
+    }
     return call(() => this.#native.forgetUser(string("userId", options.userId)));
+  }
+
+  /** Permanently deletes everything in a space, across all agents. userId is who asks. */
+  async forgetSpace(options: { space: string; userId: string }): Promise<number> {
+    if ("agentId" in options) {
+      throw new InvalidError("forgetSpace deletes the memories of all agents; use forgetAgent for one");
+    }
+    const { space, userId } = options;
+    return call(() => this.#native.forgetSpace(string("space", space), string("userId", userId)));
   }
 
   /**
@@ -570,6 +638,8 @@ async function call<T>(run: () => Promise<T>): Promise<T> {
         throw new InvalidError(camelCase(message));
       case "StorageError":
         throw new StorageError(message);
+      case "AccessDeniedError":
+        throw new AccessDeniedError(message);
       case "ModelError":
         throw new ModelError(message);
       default:
@@ -593,8 +663,12 @@ function string(name: string, value: unknown): string {
   return value;
 }
 
-function scope({ userId, agentId }: Scope): Scope {
-  return { userId: string("userId", userId), agentId: agentId == null ? undefined : string("agentId", agentId) };
+function scope({ userId, agentId, space }: Scope): Scope {
+  return {
+    userId: string("userId", userId),
+    agentId: agentId == null ? undefined : string("agentId", agentId),
+    space: space == null ? undefined : string("space", space),
+  };
 }
 
 function count(name: string, value: number): number {
@@ -635,7 +709,7 @@ function toMessage({ role, content }: Message): NativeMessage {
 }
 
 function toRecord(record: NativeRecord): MemoryRecord {
-  const { id, text, source, userId, agentId, createdAt, updatedAt } = record;
+  const { id, text, source, userId, agentId, space, createdAt, updatedAt } = record;
   const { metadata, embedding, version, validFrom, validTo, expiresAt } = record;
   return {
     id,
@@ -643,6 +717,7 @@ function toRecord(record: NativeRecord): MemoryRecord {
     source: source ?? null,
     userId,
     agentId: agentId ?? null,
+    space: space ?? null,
     createdAt: new Date(createdAt),
     updatedAt: new Date(updatedAt),
     metadata: JSON.parse(metadata) as Metadata,
@@ -666,6 +741,7 @@ interface NativeRecord {
   source?: string;
   userId: string;
   agentId?: string;
+  space?: string;
   createdAt: number;
   updatedAt: number;
   metadata: string;
@@ -719,8 +795,9 @@ interface NativeMemory {
     expiresAt?: number,
   ): Promise<NativeRecord | null>;
   forget(id: string, scope: Scope): Promise<boolean>;
-  forgetAgent(userId: string, agentId: string): Promise<number>;
+  forgetAgent(scope: Scope): Promise<number>;
   forgetUser(userId: string): Promise<number>;
+  forgetSpace(space: string, userId: string): Promise<number>;
   forgetExpired(): Promise<number>;
   embedMissing(): Promise<number>;
 }
@@ -744,5 +821,6 @@ interface Native {
     localEmbedder: boolean,
     embeddingModel?: string,
     model?: (prompt: string) => Promise<string>,
+    access?: (asked: string) => Promise<boolean>,
   ) => NativeMemory;
 }

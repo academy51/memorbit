@@ -9,8 +9,8 @@ use memorbit::stores::{
     PostgresStore, RedisOptions, RedisStore, SqliteStore,
 };
 use memorbit::{
-    AddOptions, Changes, Error, Memory, Message, Metadata, NewText, Record, Scope, SearchResult,
-    SkipReason, Store, UpdateOptions, rank_records,
+    Access, Action, AddOptions, Changes, Error, Memory, Message, Metadata, NewText, Record, Scope,
+    SearchResult, SkipReason, Store, UpdateOptions, rank_records,
 };
 use mysql::prelude::Queryable;
 
@@ -174,6 +174,7 @@ macro_rules! backends {
 
 backends!(in_memory, sqlite, postgres_server, mysql_server, mariadb_server, redis_server, mongodb_server; {
     records_round_trip,
+    spaces_are_shared_by_those_who_may,
     scopes_are_enforced,
     ids_are_compared_exactly,
     update_changes_only_what_is_given,
@@ -496,6 +497,33 @@ fn search_uses_a_new_embedding_of_the_same_text(store: Arc<dyn Store>) {
     assert_eq!(store.update(&ids[0], &scope, &changes).unwrap().unwrap().version, 1);
     let found = store.search(&scope, "y", Some(&[1.0; 256]), 1).unwrap();
     assert_eq!(found[0].record.id, ids[0]);
+}
+
+fn spaces_are_shared_by_those_who_may(store: Arc<dyn Store>) {
+    let editor = |access: &Access| access.space.is_none() || access.user_id == "ann";
+    let memory = Memory::new(store.clone()).with_access_check(Box::new(move |access| {
+        Ok(editor(access) || access.action == Action::Read)
+    }));
+    let (ann, sam) = (Scope::user("ann").in_space("team"), Scope::user("sam").in_space("team"));
+    let ours = memory.add("ours", &ann, Metadata::new()).unwrap();
+    memory.add("mine", &Scope::user("sam"), Metadata::new()).unwrap();
+    assert_eq!(ours.space(), Some("team"));
+    assert_eq!(memory.recent(&sam, None).unwrap(), std::slice::from_ref(&ours));
+    for denied in [
+        memory.add("x", &sam, Metadata::new()).map(|_| ()),
+        memory.update(&ours.id, &sam, Some("x"), None).map(|_| ()),
+        memory.forget(&ours.id, &sam).map(|_| ()),
+        memory.forget_space("team", "sam").map(|_| ()),
+    ] {
+        assert!(matches!(denied, Err(Error::Denied(access)) if access.user_id == "sam"));
+    }
+    let broken =
+        Memory::new(store.clone()).with_access_check(Box::new(|_| Err("server is down".into())));
+    assert!(matches!(broken.recent(&sam, None), Err(Error::AccessCheck(_))));
+    let without = Memory::new(store);
+    assert!(matches!(without.recent(&sam, None), Err(Error::Invalid(_))));
+    assert!(matches!(without.recent(&Scope::user(ours.user_id), None), Err(Error::Invalid(_))));
+    assert_eq!(memory.forget_space("team", "ann").unwrap(), 1);
 }
 
 fn forgetting_in_bulk(store: Arc<dyn Store>) {

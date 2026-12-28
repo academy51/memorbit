@@ -13,6 +13,7 @@ cd memorbit
 | --- | --- |
 | [facts_that_change.py](https://github.com/academy51/memorbit/blob/main/examples/facts_that_change.py) | a fact that is replaced, its history, and one that expires |
 | [two_agents.py](https://github.com/academy51/memorbit/blob/main/examples/two_agents.py) | what two agents share about a user, and what each keeps to itself |
+| [shared_memory.py](https://github.com/academy51/memorbit/blob/main/examples/shared_memory.py) | a team that shares memories, with your own function deciding who may do what |
 | [chat_agent.py](https://github.com/academy51/memorbit/blob/main/examples/chat_agent.py) | a chat agent that remembers you between runs |
 | [search_by_meaning.py](https://github.com/academy51/memorbit/blob/main/examples/search_by_meaning.py) | finding "loves sushi" from "dinner", with a small free model on your computer |
 | [custom_store.py](https://github.com/academy51/memorbit/blob/main/examples/custom_store.py) | a store of your own, written in Python |

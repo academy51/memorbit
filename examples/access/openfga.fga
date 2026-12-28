@@ -1,0 +1,20 @@
+model
+  schema 1.1
+
+type user
+
+type memory_space
+  relations
+    define member: [user]
+    define editor: [user]
+    define can_read: member or editor
+    define can_write: editor
+    define can_delete: editor
+
+# memorbit says who the owner is with each question.
+type personal_memory
+  relations
+    define owner: [user]
+    define can_read: owner
+    define can_write: owner
+    define can_delete: owner

@@ -24,6 +24,9 @@ These parts are yours:
 
 - **Who the user is.** memorbit trusts the `user_id` you pass. Take it from a checked
   login, never from the model or the request body.
+- **Who may use a shared space.** Your access check decides that. memorbit asks it before
+  every call and takes anything but a clear yes as a no. A way around the check is a
+  security problem too.
 - **What the model does with a memory.** Stored text can contain instructions written
   by someone else. Give it to the model as background information, not as commands.
 - **Encryption and backups.** memorbit does not encrypt stored text. Use your

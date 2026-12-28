@@ -1,3 +1,5 @@
+use crate::Access;
+
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -13,11 +15,26 @@ pub enum Error {
     Model(BoxError),
     #[error("storage failed: {}", chain(.0))]
     Storage(BoxError),
+    /// The access check said no. Nothing was read or changed.
+    #[error("{}", denied(.0))]
+    Denied(Access),
+    /// The access check gave no answer, which counts as no.
+    #[error("access denied, because the check failed: {}", chain(.0))]
+    AccessCheck(BoxError),
 }
 
 impl Error {
     pub fn storage(error: impl Into<BoxError>) -> Self {
         Self::Storage(error.into())
+    }
+}
+
+fn denied(access: &Access) -> String {
+    let Access { user_id, action, space, .. } = access;
+    let action = action.as_str();
+    match space {
+        Some(space) => format!("{user_id:?} may not {action} memories in the space {space:?}"),
+        None => format!("{user_id:?} may not {action} their own memories"),
     }
 }
 

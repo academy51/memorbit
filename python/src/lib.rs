@@ -8,12 +8,12 @@ use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use core::stores::{
     ClosableStore, MongoOptions, MySqlOptions, PostgresOptions, RedisOptions, SqliteStore,
 };
-use core::{AddOptions, BoxError, Error, Message, Metadata, Scope, UpdateOptions};
+use core::{Access, AddOptions, BoxError, Error, Message, Metadata, Scope, UpdateOptions};
 use pyo3::exceptions::{PyException, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyDict, PyEllipsis, PyType};
+use pyo3::types::{PyBool, PyDict, PyEllipsis, PyType};
 
 mod custom;
 mod packed;
@@ -21,6 +21,7 @@ mod packed;
 use custom::PythonStore;
 
 pyo3::create_exception!(memorbit, StorageError, PyException, "The database failed.");
+pyo3::create_exception!(memorbit, AccessDenied, PyException, "Not allowed.");
 pyo3::create_exception!(memorbit, ModelError, PyException, "A model cannot be used.");
 
 #[pyclass(frozen, subclass, name = "Store", module = "memorbit")]
@@ -173,7 +174,7 @@ impl Memory {
     #[new]
     #[pyo3(signature = (
         store=None, *, embedder=None, embedding_model=None, model=None, keep_sources=false,
-        keep_expired=Some(TimeDelta::zero())
+        keep_expired=Some(TimeDelta::zero()), access=None
     ))]
     fn new(
         py: Python<'_>,
@@ -183,6 +184,7 @@ impl Memory {
         model: Option<Py<PyAny>>,
         keep_sources: bool,
         keep_expired: Option<TimeDelta>,
+        access: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
         if keep_expired.is_some_and(|time| time < TimeDelta::zero()) {
             return Err(PyValueError::new_err("keep_expired must not be negative"));
@@ -224,10 +226,15 @@ impl Memory {
                 Python::attach(|py| ask(py, &model, prompt)).map_err(BoxError::from)
             }));
         }
+        if let Some(check) = access {
+            inner = inner.with_access_check(Box::new(move |access| {
+                Python::attach(|py| allows(py, &check, access)).map_err(BoxError::from)
+            }));
+        }
         Ok(Self { inner, store, custom })
     }
 
-    #[pyo3(signature = (text, *, user_id, agent_id=None, metadata=None, source=None, id=None, expires_at=None))]
+    #[pyo3(signature = (text, *, user_id, agent_id=None, metadata=None, source=None, id=None, expires_at=None, space=None))]
     fn add<'py>(
         &self,
         py: Python<'py>,
@@ -238,8 +245,9 @@ impl Memory {
         source: Option<&str>,
         id: Option<&str>,
         expires_at: Option<DateTime<FixedOffset>>,
+        space: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let scope = Scope { user_id, agent_id };
+        let scope = Scope { user_id, agent_id, space };
         let metadata = metadata.map(to_metadata).transpose()?.unwrap_or_default();
         let expires_at = expires_at.map(|time| time.to_utc());
         let options = AddOptions { id, source, metadata, expires_at };
@@ -247,7 +255,7 @@ impl Memory {
         to_record(py, record)
     }
 
-    #[pyo3(signature = (messages, *, user_id, agent_id=None, metadata=None, instructions=None))]
+    #[pyo3(signature = (messages, *, user_id, agent_id=None, metadata=None, instructions=None, space=None))]
     fn learn<'py>(
         &self,
         py: Python<'py>,
@@ -256,8 +264,9 @@ impl Memory {
         agent_id: Option<String>,
         metadata: Option<Bound<'py, PyAny>>,
         instructions: Option<&str>,
+        space: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let scope = Scope { user_id, agent_id };
+        let scope = Scope { user_id, agent_id, space };
         let metadata = metadata.map(to_metadata).transpose()?.unwrap_or_default();
         let messages = to_messages(messages)?;
         let learned = py
@@ -273,15 +282,16 @@ impl Memory {
         model(py, &LEARNED, "Learned")?.call1((added, updated, skipped))
     }
 
-    #[pyo3(signature = (*, user_id, agent_id=None, use_model=false))]
+    #[pyo3(signature = (*, user_id, agent_id=None, use_model=false, space=None))]
     fn merge_duplicates<'py>(
         &self,
         py: Python<'py>,
         user_id: String,
         agent_id: Option<String>,
         use_model: bool,
+        space: Option<String>,
     ) -> PyResult<Vec<Bound<'py, PyAny>>> {
-        let scope = Scope { user_id, agent_id };
+        let scope = Scope { user_id, agent_id, space };
         let merged =
             py.detach(|| self.inner.merge_duplicates(&scope, use_model)).map_err(to_py_err)?;
         let class = model(py, &MERGED, "Merged")?;
@@ -291,7 +301,7 @@ impl Memory {
             .collect()
     }
 
-    #[pyo3(signature = (query, *, user_id, agent_id=None, limit=5, as_of=None))]
+    #[pyo3(signature = (query, *, user_id, agent_id=None, limit=5, as_of=None, space=None))]
     fn search<'py>(
         &self,
         py: Python<'py>,
@@ -300,8 +310,9 @@ impl Memory {
         agent_id: Option<String>,
         limit: i64,
         as_of: Option<DateTime<FixedOffset>>,
+        space: Option<String>,
     ) -> PyResult<Vec<Bound<'py, PyAny>>> {
-        let scope = Scope { user_id, agent_id };
+        let scope = Scope { user_id, agent_id, space };
         let limit = to_limit(limit);
         let search = || match as_of {
             None => self.inner.search(query, &scope, limit),
@@ -315,47 +326,50 @@ impl Memory {
             .collect()
     }
 
-    #[pyo3(signature = (id, *, user_id, agent_id=None))]
+    #[pyo3(signature = (id, *, user_id, agent_id=None, space=None))]
     fn get<'py>(
         &self,
         py: Python<'py>,
         id: &str,
         user_id: String,
         agent_id: Option<String>,
+        space: Option<String>,
     ) -> PyResult<Option<Bound<'py, PyAny>>> {
-        let scope = Scope { user_id, agent_id };
+        let scope = Scope { user_id, agent_id, space };
         let record = py.detach(|| self.inner.get(id, &scope)).map_err(to_py_err)?;
         record.map(|record| to_record(py, record)).transpose()
     }
 
-    #[pyo3(signature = (*, user_id, agent_id=None, limit=None))]
+    #[pyo3(signature = (*, user_id, agent_id=None, limit=None, space=None))]
     fn recent<'py>(
         &self,
         py: Python<'py>,
         user_id: String,
         agent_id: Option<String>,
         limit: Option<i64>,
+        space: Option<String>,
     ) -> PyResult<Vec<Bound<'py, PyAny>>> {
-        let scope = Scope { user_id, agent_id };
+        let scope = Scope { user_id, agent_id, space };
         let limit = limit.map(to_limit);
         let records = py.detach(|| self.inner.recent(&scope, limit)).map_err(to_py_err)?;
         to_records(py, records)
     }
 
-    #[pyo3(signature = (id, *, user_id, agent_id=None))]
+    #[pyo3(signature = (id, *, user_id, agent_id=None, space=None))]
     fn history<'py>(
         &self,
         py: Python<'py>,
         id: &str,
         user_id: String,
         agent_id: Option<String>,
+        space: Option<String>,
     ) -> PyResult<Vec<Bound<'py, PyAny>>> {
-        let scope = Scope { user_id, agent_id };
+        let scope = Scope { user_id, agent_id, space };
         let versions = py.detach(|| self.inner.history(id, &scope)).map_err(to_py_err)?;
         to_records(py, versions)
     }
 
-    #[pyo3(signature = (id, *, user_id, agent_id=None, text=None, metadata=None, source=None, expires_at=NewExpiry(None)))]
+    #[pyo3(signature = (id, *, user_id, agent_id=None, text=None, metadata=None, source=None, expires_at=NewExpiry(None), space=None))]
     fn update<'py>(
         &self,
         py: Python<'py>,
@@ -366,8 +380,9 @@ impl Memory {
         metadata: Option<Bound<'py, PyAny>>,
         source: Option<&str>,
         expires_at: NewExpiry,
+        space: Option<String>,
     ) -> PyResult<Option<Bound<'py, PyAny>>> {
-        let scope = Scope { user_id, agent_id };
+        let scope = Scope { user_id, agent_id, space };
         let metadata = metadata.map(to_metadata).transpose()?;
         let options = UpdateOptions { text, source, metadata, expires_at: expires_at.0 };
         let record =
@@ -375,26 +390,39 @@ impl Memory {
         record.map(|record| to_record(py, record)).transpose()
     }
 
-    #[pyo3(signature = (id, *, user_id, agent_id=None))]
+    #[pyo3(signature = (id, *, user_id, agent_id=None, space=None))]
     fn forget(
         &self,
         py: Python<'_>,
         id: &str,
         user_id: String,
         agent_id: Option<String>,
+        space: Option<String>,
     ) -> PyResult<bool> {
-        let scope = Scope { user_id, agent_id };
+        let scope = Scope { user_id, agent_id, space };
         py.detach(|| self.inner.forget(id, &scope)).map_err(to_py_err)
     }
 
-    #[pyo3(signature = (*, user_id, agent_id))]
-    fn forget_agent(&self, py: Python<'_>, user_id: &str, agent_id: &str) -> PyResult<u64> {
-        py.detach(|| self.inner.forget_agent(user_id, agent_id)).map_err(to_py_err)
+    #[pyo3(signature = (*, user_id, agent_id, space=None))]
+    fn forget_agent(
+        &self,
+        py: Python<'_>,
+        user_id: String,
+        agent_id: String,
+        space: Option<String>,
+    ) -> PyResult<u64> {
+        let scope = Scope { user_id, agent_id: Some(agent_id), space };
+        py.detach(|| self.inner.forget_agent_in(&scope)).map_err(to_py_err)
     }
 
     #[pyo3(signature = (*, user_id))]
     fn forget_user(&self, py: Python<'_>, user_id: &str) -> PyResult<u64> {
         py.detach(|| self.inner.forget_user(user_id)).map_err(to_py_err)
+    }
+
+    #[pyo3(signature = (*, space, user_id))]
+    fn forget_space(&self, py: Python<'_>, space: &str, user_id: &str) -> PyResult<u64> {
+        py.detach(|| self.inner.forget_space(space, user_id)).map_err(to_py_err)
     }
 
     fn forget_expired(&self, py: Python<'_>) -> PyResult<u64> {
@@ -453,6 +481,18 @@ fn ask(py: Python<'_>, model: &Py<PyAny>, prompt: &str) -> PyResult<String> {
     })
 }
 
+fn allows(py: Python<'_>, check: &Py<PyAny>, access: &Access) -> PyResult<bool> {
+    let Access { user_id, action, space, agent_id } = access;
+    let access =
+        model(py, &ACCESS, "Access")?.call1((user_id, action.as_str(), space, agent_id))?;
+    let answer = check.bind(py).call1((access,))?;
+    // Not whatever Python takes for true: a response or a coroutine would be too.
+    answer.cast::<PyBool>().map(|answer| answer.is_true()).map_err(|_| {
+        let found = answer.get_type();
+        PyTypeError::new_err(format!("the access check must return True or False, not {found}"))
+    })
+}
+
 /// Takes one string from the user, or messages as chat APIs have them.
 fn to_messages(messages: &Bound<'_, PyAny>) -> PyResult<Vec<Message>> {
     if let Ok(text) = messages.extract::<String>() {
@@ -504,6 +544,7 @@ fn to_metadata(metadata: Bound<'_, PyAny>) -> PyResult<Metadata> {
         .map_err(|error| PyValueError::new_err(format!("metadata cannot be stored: {error}")))
 }
 
+static ACCESS: PyOnceLock<Py<PyType>> = PyOnceLock::new();
 static RECORD: PyOnceLock<Py<PyType>> = PyOnceLock::new();
 static SEARCH_RESULT: PyOnceLock<Py<PyType>> = PyOnceLock::new();
 static LEARNED: PyOnceLock<Py<PyType>> = PyOnceLock::new();
@@ -544,6 +585,13 @@ fn to_record(py: Python<'_>, record: core::Record) -> PyResult<Bound<'_, PyAny>>
 
 fn to_py_err(error: Error) -> PyErr {
     match error {
+        Error::Denied(_) => AccessDenied::new_err(error.to_string()),
+        // One exception for every no. The cause says what went wrong.
+        Error::AccessCheck(cause) => Python::attach(|py| {
+            let denied = AccessDenied::new_err("access denied, because the check failed");
+            denied.set_cause(py, cause.downcast::<PyErr>().ok().map(|cause| *cause));
+            denied
+        }),
         Error::Invalid(message) => PyValueError::new_err(message),
         // The embedder is the caller's own function, so give back its own exception.
         // Any other error is from the local one.
@@ -585,6 +633,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(packed::shortlist, module)?)?;
     module.add_function(wrap_pyfunction!(packed::rank_shortlist, module)?)?;
     module.add("WORD_RULES", core::words::WORD_RULES)?;
+    module.add("AccessDenied", module.py().get_type::<AccessDenied>())?;
     module.add("ModelError", module.py().get_type::<ModelError>())?;
     module.add("StorageError", module.py().get_type::<StorageError>())
 }

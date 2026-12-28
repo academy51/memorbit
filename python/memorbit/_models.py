@@ -7,6 +7,9 @@ from typing import TYPE_CHECKING, Any, Literal
 if TYPE_CHECKING:
     from ._core import Changes
 
+# core/src/access.rs has the same.
+_SPACE_OWNER = "memorbit:space:"
+
 
 @dataclass(frozen=True)
 class Record:
@@ -36,11 +39,35 @@ class Record:
     valid_to: datetime | None
     expires_at: datetime | None
 
+    @property
+    def space(self) -> str | None:
+        """The shared space that the memory belongs to. None if it is a user's own.
+
+        For a memory in a space, user_id is a name that memorbit made for the space.
+        """
+        name = self.user_id.removeprefix(_SPACE_OWNER)
+        return None if name == self.user_id else name
+
     def revise(self, changes: Changes) -> Revision:
         """Work out what an update should store. For use in a CustomStore."""
         from ._core import revise
 
         return revise(self, changes)
+
+
+@dataclass(frozen=True)
+class Access:
+    """What someone wants to do. An access check gets this, and returns True to allow it.
+
+    user_id is who asks. space is the shared space they want to use, or None for their
+    own memories. A call that does several things asks about each: update needs read and
+    write, for example, because it returns the whole memory.
+    """
+
+    user_id: str
+    action: Literal["read", "write", "delete"]
+    space: str | None
+    agent_id: str | None
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,6 @@
+p, payments-member, space:payments, read
+p, payments-editor, space:payments, read
+p, payments-editor, space:payments, write
+p, payments-editor, space:payments, delete
+g, user:sam, payments-member
+g, user:ann, payments-editor

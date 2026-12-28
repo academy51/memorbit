@@ -5,11 +5,12 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, TimeDelta, Utc};
 
+use crate::access::{self, Action};
 use crate::learn::{self, Decision};
 use crate::stores::InMemoryStore;
 use crate::{
-    BoxError, Changes, EmbeddingModel, Error, Learned, Merged, Message, Metadata, NewText, Record,
-    Result, Scope, SearchResult, SkipReason, Store, Unembedded,
+    AccessCheck, BoxError, Changes, EmbeddingModel, Error, Learned, Merged, Message, Metadata,
+    NewText, Record, Result, Scope, SearchResult, SkipReason, Store, Unembedded,
 };
 
 /// Turns text into a vector, usually by calling an embedding model.
@@ -67,6 +68,7 @@ pub struct Memory {
     keep_sources: bool,
     keep_expired: Option<TimeDelta>,
     next_cleaning: Mutex<Option<Instant>>,
+    access: Option<AccessCheck>,
 }
 
 impl Memory {
@@ -80,6 +82,7 @@ impl Memory {
             keep_sources: false,
             keep_expired: Some(TimeDelta::zero()),
             next_cleaning: Mutex::new(None),
+            access: None,
         }
     }
 
@@ -118,6 +121,17 @@ impl Memory {
         self
     }
 
+    /// Asks before every call for a user whether they may do that, also with their own
+    /// memories. If the check says no or fails, the call changes and returns nothing.
+    ///
+    /// With a check, users can also share memories in a [space](Scope::in_space).
+    /// [`Memory::forget_expired`] and [`Memory::embed_missing`] are for no one user, so
+    /// they don't ask.
+    pub fn with_access_check(mut self, check: AccessCheck) -> Self {
+        self.access = Some(check);
+        self
+    }
+
     /// Keeps the original message passed as `source`. Off by default, because
     /// messages can hold more personal data than the facts taken from them.
     pub fn keep_sources(mut self, keep: bool) -> Self {
@@ -144,7 +158,7 @@ impl Memory {
 
     /// Stores a memory with more than its text and metadata.
     pub fn add_with(&self, text: &str, scope: &Scope, options: AddOptions<'_>) -> Result<Record> {
-        check_scope(scope)?;
+        let scope = &self.enter(scope, &[Action::Write])?;
         let id = match options.id {
             None => new_id(),
             Some(id) => uuid::Uuid::parse_str(id)
@@ -191,7 +205,7 @@ impl Memory {
 
     /// Returns the memories that best match the query, highest score first.
     pub fn search(&self, query: &str, scope: &Scope, limit: usize) -> Result<Vec<SearchResult>> {
-        check_scope(scope)?;
+        let scope = &self.enter(scope, &[Action::Read])?;
         check_limit(limit)?;
         if query.trim().is_empty() {
             return Ok(Vec::new());
@@ -214,7 +228,7 @@ impl Memory {
         limit: usize,
         as_of: DateTime<Utc>,
     ) -> Result<Vec<SearchResult>> {
-        check_scope(scope)?;
+        let scope = &self.enter(scope, &[Action::Read])?;
         check_limit(limit)?;
         // The clock that `as_of` comes from may be a little ahead of this one.
         if as_of > Utc::now() + TimeDelta::minutes(1) {
@@ -230,14 +244,14 @@ impl Memory {
     }
 
     pub fn get(&self, id: &str, scope: &Scope) -> Result<Option<Record>> {
-        check_scope(scope)?;
+        let scope = &self.enter(scope, &[Action::Read])?;
         check("id", id)?;
         self.store.get(id, scope)
     }
 
     /// Returns memories newest first.
     pub fn recent(&self, scope: &Scope, limit: Option<usize>) -> Result<Vec<Record>> {
-        check_scope(scope)?;
+        let scope = &self.enter(scope, &[Action::Read])?;
         limit.map_or(Ok(()), check_limit)?;
         let records = self.store.recent(scope, limit)?;
         self.clean();
@@ -247,7 +261,7 @@ impl Memory {
     /// Returns every version of a memory, newest first. The first is the current
     /// one. Returns nothing if the memory is not in scope.
     pub fn history(&self, id: &str, scope: &Scope) -> Result<Vec<Record>> {
-        check_scope(scope)?;
+        let scope = &self.enter(scope, &[Action::Read])?;
         check("id", id)?;
         self.store.history(id, scope)
     }
@@ -273,8 +287,18 @@ impl Memory {
         scope: &Scope,
         options: UpdateOptions<'_>,
     ) -> Result<Option<Record>> {
+        // Reading too, because this returns the whole memory.
+        self.change(id, &self.enter(scope, &[Action::Read, Action::Write])?, options)
+    }
+
+    /// Updates in a scope that `enter` returned.
+    fn change(
+        &self,
+        id: &str,
+        scope: &Scope,
+        options: UpdateOptions<'_>,
+    ) -> Result<Option<Record>> {
         let UpdateOptions { text, source, metadata, expires_at } = options;
-        check_scope(scope)?;
         check("id", id)?;
         if text.is_none() && metadata.is_none() && expires_at.is_none() {
             return Err(Error::Invalid("pass text, metadata or expires_at".into()));
@@ -300,22 +324,38 @@ impl Memory {
 
     /// Permanently deletes one memory and its history. Returns whether it existed in scope.
     pub fn forget(&self, id: &str, scope: &Scope) -> Result<bool> {
-        check_scope(scope)?;
+        let scope = &self.enter(scope, &[Action::Delete])?;
         check("id", id)?;
         self.store.delete(id, scope)
     }
 
     /// Permanently deletes one agent's own memories of a user, keeping shared ones.
     pub fn forget_agent(&self, user_id: &str, agent_id: &str) -> Result<u64> {
-        check("user_id", user_id)?;
-        check("agent_id", agent_id)?;
-        self.store.delete_all(user_id, Some(agent_id))
+        self.forget_agent_in(&Scope::agent(user_id, agent_id))
     }
 
-    /// Permanently deletes everything about a user, across all agents.
+    /// Like [`Memory::forget_agent`], for a scope that may be a space. It must have an
+    /// agent.
+    pub fn forget_agent_in(&self, scope: &Scope) -> Result<u64> {
+        if scope.agent_id.is_none() {
+            return Err(Error::Invalid("agent_id must not be empty".into()));
+        }
+        let scope = self.enter(scope, &[Action::Delete])?;
+        self.store.delete_all(&scope.user_id, scope.agent_id.as_deref())
+    }
+
+    /// Permanently deletes all of a user's own memories, across all agents. What they
+    /// added to spaces stays.
     pub fn forget_user(&self, user_id: &str) -> Result<u64> {
-        check("user_id", user_id)?;
-        self.store.delete_all(user_id, None)
+        let scope = self.enter(&Scope::user(user_id), &[Action::Delete])?;
+        self.store.delete_all(&scope.user_id, None)
+    }
+
+    /// Permanently deletes everything in a space, across all agents. `user_id` is who
+    /// asks for it.
+    pub fn forget_space(&self, space: &str, user_id: &str) -> Result<u64> {
+        let scope = self.enter(&Scope::user(user_id).in_space(space), &[Action::Delete])?;
+        self.store.delete_all(&scope.user_id, None)
     }
 
     /// Permanently deletes every user's expired memories with their history now, and
@@ -349,6 +389,12 @@ impl Memory {
             count += u64::from(updated.is_some_and(|record| record.embedding.is_some()));
         }
         Ok(count)
+    }
+
+    /// Every call for a user starts here. Returns the scope to use in the store.
+    fn enter(&self, scope: &Scope, actions: &[Action]) -> Result<Scope> {
+        check_scope(scope)?;
+        access::enter(self.access.as_ref(), scope, actions)
     }
 
     fn clean(&self) {
@@ -386,7 +432,7 @@ impl Memory {
         metadata: &Metadata,
         instructions: Option<&str>,
     ) -> Result<Learned> {
-        check_scope(scope)?;
+        let scope = &self.enter(scope, &[Action::Read, Action::Write])?;
         let mut learned = Learned::default();
         let model = self.model("learn")?;
         if !learn::user_spoke(messages) {
@@ -490,7 +536,7 @@ impl Memory {
             if memory.agent_id == scope.agent_id && lasts_longer(expires_at, memory.expires_at) {
                 let options =
                     UpdateOptions { expires_at: Some(expires_at), ..UpdateOptions::default() };
-                learned.updated.extend(self.update_with(&memory.id, scope, options)?);
+                learned.updated.extend(self.change(&memory.id, scope, options)?);
             } else {
                 learned.skip(&text, SkipReason::AlreadyKnown);
             }
@@ -509,7 +555,7 @@ impl Memory {
     /// lacks, or if it would last longer. With an agent in the scope, only that
     /// agent's own memories are merged.
     pub fn merge_duplicates(&self, scope: &Scope, use_model: bool) -> Result<Vec<Merged>> {
-        check_scope(scope)?;
+        let scope = &self.enter(scope, &[Action::Read, Action::Write, Action::Delete])?;
         let model = if use_model { Some(self.model("use_model")?) } else { None };
         let mut memories = self.store.recent(scope, None)?;
         memories.retain(|memory| memory.agent_id == scope.agent_id);
@@ -686,7 +732,8 @@ fn describe(model: &EmbeddingModel) -> String {
 
 fn check_scope(scope: &Scope) -> Result<()> {
     check("user_id", &scope.user_id)?;
-    scope.agent_id.as_deref().map_or(Ok(()), |agent_id| check("agent_id", agent_id))
+    scope.agent_id.as_deref().map_or(Ok(()), |agent_id| check("agent_id", agent_id))?;
+    scope.space.as_deref().map_or(Ok(()), |space| check("space", space))
 }
 
 fn check(name: &str, value: &str) -> Result<()> {

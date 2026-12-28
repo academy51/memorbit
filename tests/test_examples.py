@@ -41,6 +41,16 @@ def test_two_agents(capsys):
     ]
 
 
+def test_shared_memory(capsys):
+    load("shared_memory.py")["main"]()
+    assert capsys.readouterr().out.splitlines() == [
+        "Sam finds: The payments team deploys on Tuesdays",
+        "Sam's own: ['Prefers short answers']",
+        'Refused: "sam" may not write memories in the space "payments"',
+        'Refused: "eve" may not read memories in the space "payments"',
+    ]
+
+
 def test_search_by_meaning(capsys):
     def embed(text):
         return [

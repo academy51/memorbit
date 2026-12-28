@@ -77,6 +77,7 @@ for (const [name, open] of Object.entries(backends)) {
         source: null,
         userId: agent.userId,
         agentId: "support",
+        space: null,
         createdAt: 0,
         updatedAt: 0,
         metadata,

@@ -106,8 +106,11 @@ One user's memories are never returned for another user. A memory outside the
 scope behaves as if it does not exist. The ids are trusted as given, so take
 `user_id` from your login session, not from the model or the request body.
 
+To share memories between users, see
+[Share memories, and check who may](https://github.com/academy51/memorbit#share-memories-and-check-who-may).
+
 To delete in bulk, use `forget_agent(user_id=..., agent_id=...)` for one agent's
-own memories, or `forget_user(user_id=...)` for everything about a user. Both
+own memories, or `forget_user(user_id=...)` for all of a user's own memories. Both
 delete the history too. Database backups are yours to manage.
 <!-- --8<-- [end:python] -->
 
@@ -172,6 +175,8 @@ const memory = new Memory({
 const learned = await memory.learn(messages, { userId: "sam" });
 ```
 
+- `access` takes your own function, normal or async, and a refusal is an
+  `AccessDeniedError`. The ready-made checks for OpenFGA and others are only in Python.
 - Unusable values, such as an empty `userId`, raise an `InvalidError`.
 - `Date` has no microseconds, so times are cut to milliseconds when you read them. Whole
   numbers above 2^53 in metadata that Python saved lose digits when you read them. The
@@ -307,6 +312,52 @@ succeeds. `forget_expired` raises the error, so call it once to check. An app th
 running deletes nothing.
 <!-- --8<-- [end:expiry] -->
 
+## Share memories, and check who may
+
+<!-- --8<-- [start:access] -->
+Memories that belong to a team or a project go in a **space**. Who may use which space is
+not for memorbit to decide: it asks the access system you already have, or a function of
+yours, before every call.
+
+```python
+from memorbit import Access, AccessDenied, Memory
+
+def may(access: Access) -> bool:
+    if access.space is None:
+        return True  # everyone may use their own memories
+    return access.action in my_roles.actions(access.user_id, access.space)
+
+memory = Memory(store, access=may)
+memory.add("We deploy on Tuesdays", user_id="ann", space="payments")
+memory.search("When do we deploy?", user_id="sam", space="payments")  # or AccessDenied
+```
+
+With a `space`, a call uses that space's memories instead of the user's own, and `user_id`
+is who asks. The check gets the `user_id`, the `action` (`"read"`, `"write"` or
+`"delete"`), the `space` (`None` for their own memories) and the `agent_id`.
+
+- **Anything but `True` is a no.** If the check returns something else, raises an error
+  or its server doesn't answer, the call raises `AccessDenied` and does nothing. The
+  error's `__cause__` says what went wrong.
+- **It is asked about own memories too**, so you can lock someone out completely.
+- **Nothing is remembered.** A role you take away counts from the next call on.
+- Without a check, a call with a `space` raises an error, so nothing is shared by accident.
+
+These ask the usual access systems, and need no extra packages:
+
+```python
+from memorbit.access import Casbin, Cerbos, OpenFGA, OpenPolicyAgent
+
+access = OpenFGA("http://localhost:8080", store_id)
+access = Cerbos("http://localhost:3592", principal=roles_and_teams_of)
+access = OpenPolicyAgent("http://localhost:8181")
+access = Casbin(casbin.Enforcer("model.conf", "policy.csv"))
+```
+
+[Set up each one](https://github.com/academy51/memorbit/blob/main/docs/access.md), with a
+policy to start from.
+<!-- --8<-- [end:access] -->
+
 ## Use it from async code
 
 <!-- --8<-- [start:async] -->
@@ -324,7 +375,8 @@ async def recall(text: str, user_id: str) -> list[str]:
 ```
 
 - Create it once, when your app starts. Opening a database store blocks.
-- `embed` may be a normal or an async function, and so may the `model` for `learn`.
+- `embed` may be a normal or an async function, and so may the `model` for `learn` and
+  the `access` check.
 - The work runs on up to 16 threads. Change that with `max_threads`.
 - Cancelling a call stops the wait, but the change may still be saved.
 <!-- --8<-- [end:async] -->
@@ -918,6 +970,10 @@ It needs the feature `local-embedder`, which is on by default.
   as long as a search of the present, and up to four times as long in SQLite (17 ms). If
   many have changed, it takes longer, because their old texts are not indexed. Python-written
   stores read everything.
+- An access check answers for a whole space. It doesn't get the single memory, so a rule
+  such as "only who wrote it may delete it" can't be made yet. The connections to agent
+  frameworks use a user's own memories only; for a space, give the agent the tools of
+  `SharedMemoryTools`.
 - `AsyncMemory` runs the blocking calls on threads. Rust has only blocking calls.
 <!-- --8<-- [end:limits] -->
 
@@ -926,7 +982,7 @@ It needs the feature `local-embedder`, which is on by default.
 <!-- --8<-- [start:tests] -->
 ```sh
 python -m venv .venv && . .venv/bin/activate
-pip install maturin pytest 'psycopg[binary]' 'pymysql[rsa]' redis pymongo
+pip install maturin pytest 'psycopg[binary]' 'pymysql[rsa]' redis pymongo casbin
 pip install elasticsearch opensearch-py boto3 azure-cosmos
 pip install langchain langgraph 'a2a-sdk[http-server]' mcp  # for the agent tests
 pip install strands-agents google-adk llama-index-core agent-framework-core crewai  # Python 3.11 to 3.13
@@ -949,6 +1005,17 @@ export MEMORBIT_TEST_ELASTICSEARCH=http://127.0.0.1:9200
 export MEMORBIT_TEST_OPENSEARCH=http://127.0.0.1:9201
 export MEMORBIT_TEST_DYNAMODB=http://127.0.0.1:8000
 export MEMORBIT_TEST_COSMOSDB=http://127.0.0.1:8081
+```
+
+The access policies in `examples/access` are tested on real servers too, if there are any:
+
+```sh
+docker run -d -p 8180:8080 openfga/openfga run
+docker run -d -p 8181:8181 openpolicyagent/opa run --server --addr 0.0.0.0:8181
+docker run -d -p 3592:3592 -v "$PWD/examples/access/cerbos:/policies" ghcr.io/cerbos/cerbos
+export MEMORBIT_TEST_OPENFGA=http://127.0.0.1:8180
+export MEMORBIT_TEST_OPA=http://127.0.0.1:8181
+export MEMORBIT_TEST_CERBOS=http://127.0.0.1:3592
 ```
 
 With `MEMORBIT_TEST_LOCAL_MODEL=1` the tests also download and use the local embedding

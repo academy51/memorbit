@@ -504,7 +504,7 @@ impl Store for SqliteStore {
              WHERE embedding IS NULL {LIVE}"
         ))?;
         let found = statement.query_map([], |row| {
-            let scope = Scope { user_id: row.get(1)?, agent_id: row.get(2)? };
+            let scope = Scope { user_id: row.get(1)?, agent_id: row.get(2)?, space: None };
             Ok(Unembedded { id: row.get(0)?, scope, text: row.get(3)? })
         })?;
         Ok(found.collect::<rusqlite::Result<_>>()?)

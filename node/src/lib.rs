@@ -100,6 +100,7 @@ pub struct JsRecord {
     pub source: Option<String>,
     pub user_id: String,
     pub agent_id: Option<String>,
+    pub space: Option<String>,
     pub created_at: f64,
     pub updated_at: f64,
     pub metadata: String,
@@ -145,6 +146,7 @@ pub struct JsMessage {
 pub struct JsScope {
     pub user_id: String,
     pub agent_id: Option<String>,
+    pub space: Option<String>,
 }
 
 #[napi(js_name = "Memory")]
@@ -167,6 +169,7 @@ impl JsMemory {
         local_embedder: bool,
         embedding_model: Option<String>,
         model: Option<Callback<String>>,
+        access: Option<Callback<bool>>,
     ) -> Self {
         // More milliseconds than a number can count is as good as forever.
         let keep_expired =
@@ -188,6 +191,17 @@ impl JsMemory {
         }
         if let Some(model) = model {
             inner = inner.with_model(Box::new(move |prompt| Ok(wait_for(&model, prompt)?)));
+        }
+        if let Some(access) = access {
+            inner = inner.with_access_check(Box::new(move |asked| {
+                let asked = serde_json::json!({
+                    "userId": asked.user_id,
+                    "action": asked.action.as_str(),
+                    "space": asked.space,
+                    "agentId": asked.agent_id,
+                });
+                Ok(wait_for(&access, &asked.to_string())?)
+            }));
         }
         let running = Arc::new(Semaphore::new(max_threads as usize));
         Self { inner: Arc::new(inner), running }
@@ -336,13 +350,18 @@ impl JsMemory {
     }
 
     #[napi]
-    pub async fn forget_agent(&self, user_id: String, agent_id: String) -> napi::Result<f64> {
-        self.run(move |memory| Ok(memory.forget_agent(&user_id, &agent_id)? as f64)).await
+    pub async fn forget_agent(&self, scope: JsScope) -> napi::Result<f64> {
+        self.run(move |memory| Ok(memory.forget_agent_in(&scope.into())? as f64)).await
     }
 
     #[napi]
     pub async fn forget_user(&self, user_id: String) -> napi::Result<f64> {
         self.run(move |memory| Ok(memory.forget_user(&user_id)? as f64)).await
+    }
+
+    #[napi]
+    pub async fn forget_space(&self, space: String, user_id: String) -> napi::Result<f64> {
+        self.run(move |memory| Ok(memory.forget_space(&space, &user_id)? as f64)).await
     }
 
     #[napi]
@@ -402,7 +421,7 @@ fn wait_for<T: napi::bindgen_prelude::FromNapiValue + Send + 'static>(
 
 impl From<JsScope> for core::Scope {
     fn from(scope: JsScope) -> Self {
-        Self { user_id: scope.user_id, agent_id: scope.agent_id }
+        Self { user_id: scope.user_id, agent_id: scope.agent_id, space: scope.space }
     }
 }
 
@@ -427,6 +446,7 @@ fn from_records(records: Vec<core::Record>) -> Vec<JsRecord> {
 
 fn from_record(record: core::Record) -> JsRecord {
     JsRecord {
+        space: record.space().map(str::to_owned),
         id: record.id,
         text: record.text,
         source: record.source,
@@ -449,6 +469,7 @@ fn from_error(error: core::Error) -> napi::Error {
         core::Error::Invalid(_) => "InvalidError",
         core::Error::Storage(_) => "StorageError",
         core::Error::Embedder(_) | core::Error::Model(_) => "ModelError",
+        core::Error::Denied(_) | core::Error::AccessCheck(_) => "AccessDeniedError",
     };
     let message = format!("memorbit:{class}:{error}");
     match error {

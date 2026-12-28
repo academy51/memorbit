@@ -88,6 +88,31 @@ def test_without_an_agent_only_shared_memories_are_visible(memory):
     assert [r.text for r in memory.recent(user_id="u1")] == ["shared"]
 
 
+def test_a_space_is_kept_apart_from_users_and_other_spaces(store):
+    memory = Memory(store, access=lambda access: True)
+    ours = memory.add("pizza ours", user_id="u1", space="s1", metadata={"k": 1})
+    bots = memory.add("pizza bots", user_id="u1", agent_id="a1", space="s1")
+    memory.add("pizza theirs", user_id="u1", space="s2")
+    memory.add("pizza mine", user_id="u1")
+    memory.add("pizza name", user_id="s1")
+
+    assert ours.space == "s1"
+    assert memory.recent(user_id="u2", space="s1") == [ours]
+    assert texts(memory.search("pizza", user_id="u2", space="s1")) == ["pizza ours"]
+    assert memory.recent(user_id="u2", agent_id="a1", space="s1") == [bots, ours]
+    assert [r.text for r in memory.recent(user_id="u1")] == ["pizza mine"]
+    assert memory.get(ours.id, user_id="u1") is None
+
+    changed = memory.update(ours.id, user_id="u2", space="s1", text="sushi")
+    assert changed.space == "s1" and changed.version == 2
+    assert len(memory.history(ours.id, user_id="u1", space="s1")) == 2
+    assert memory.forget_agent(user_id="u1", agent_id="a1", space="s1") == 1
+    assert memory.forget_user(user_id="u1") == 1
+    assert memory.forget_space(user_id="u1", space="s1") == 1
+    assert [r.text for r in memory.recent(user_id="u1", space="s2")] == ["pizza theirs"]
+    assert [r.text for r in memory.recent(user_id="s1")] == ["pizza name"]
+
+
 def test_scope_values_are_data_not_sql(memory):
     evil = "u1' OR '1'='1"
     memory.add("mine", user_id="u1")

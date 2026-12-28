@@ -5,6 +5,15 @@
 ::: memorbit.Memory
 ::: memorbit.AsyncMemory
 
+## Access
+
+::: memorbit.Access
+::: memorbit.access.OpenFGA
+::: memorbit.access.Cerbos
+::: memorbit.access.OpenPolicyAgent
+::: memorbit.access.Casbin
+::: memorbit.tools.SharedMemoryTools
+
 ## The local model
 
 ::: memorbit.download_model
@@ -40,5 +49,6 @@
 
 ## Errors
 
+::: memorbit.AccessDenied
 ::: memorbit.StorageError
 ::: memorbit.ModelError
