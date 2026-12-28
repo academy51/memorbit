@@ -8,7 +8,7 @@ import sys
 import threading
 import uuid
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -16,8 +16,8 @@ from crewai.memory.types import MemoryRecord, ScopeInfo
 
 from ._core import Memory, Store
 from ._custom import CustomStore
-from ._ids import id_for
-from ._models import Record
+from ._ids import id_for, owner
+from ._models import Access, Record
 
 __all__ = ["MemorbitStorage"]
 
@@ -37,6 +37,11 @@ class MemorbitStorage:
 
     A store holds the embeddings of one model, so do not share it with a Memory
     that uses another. Close the store yourself when you are done.
+
+    access is asked before every call, as in memorbit.Memory. A Memory that you made with
+    a check doesn't count here, because this one gets the store. With access you can also
+    pass space, to use the memories of a team instead of the user's own. CrewAI saves on
+    its own there, so everyone who may read the space sees what it picks out.
     """
 
     def __init__(
@@ -46,15 +51,21 @@ class MemorbitStorage:
         user_id: str,
         agent_id: str | None = None,
         embedding_model: str | None = None,
+        access: Callable[[Access], bool] | None = None,
+        space: str | None = None,
     ) -> None:
         # CrewAI passes finished embeddings, while Memory asks a function for them.
         # So the function returns the one that _with_embedding has set aside.
         self._current = threading.local()
         self._embedded = Memory(
-            store, embedder=lambda _: self._current.embedding, embedding_model=embedding_model
+            store,
+            embedder=lambda _: self._current.embedding,
+            embedding_model=embedding_model,
+            access=access,
         )
-        self._plain = Memory(store)
-        self._scope: dict[str, Any] = {"user_id": user_id, "agent_id": agent_id}
+        self._plain = Memory(store, access=access)
+        self._scope: dict[str, Any] = {"user_id": user_id, "agent_id": agent_id, "space": space}
+        self._owner = owner(user_id, space)
 
     def __deepcopy__(self, memo: dict[int, Any]) -> MemorbitStorage:
         return self  # CrewAI copies crews, and the copies share the database.
@@ -206,7 +217,7 @@ class MemorbitStorage:
         try:
             return uuid.UUID(id).hex
         except ValueError:
-            return id_for(self._scope["user_id"], self._scope["agent_id"], _KEY, id)
+            return id_for(self._owner, self._scope["agent_id"], _KEY, id)
 
 
 def _metadata(record: MemoryRecord) -> dict[str, Any]:
@@ -215,9 +226,7 @@ def _metadata(record: MemoryRecord) -> dict[str, Any]:
 
 
 def _to_crewai(record: Record) -> MemoryRecord:
-    return MemoryRecord(
-        **record.metadata[_KEY], content=record.text, embedding=record.embedding
-    )
+    return MemoryRecord(**record.metadata[_KEY], content=record.text, embedding=record.embedding)
 
 
 def _path(scope: str | None) -> str:

@@ -6,7 +6,7 @@ import asyncio
 import json
 import sys
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from langgraph.store.base import (
@@ -49,14 +49,39 @@ class MemorbitStore(BaseStore):
 
     Searching with a query returns only matching items. It searches by meaning if
     the Memory has an embedder. Items do not expire.
+
+    Items can also belong to a team or project. space is a function from a namespace to
+    the name of the space it is in, or None if it is a user's own. Such a namespace names
+    no user, so user_id is a function that returns who is asking, from the run:
+
+        MemorbitStore(
+            memory,
+            user_at=1,  # ("users", "sam") and ("teams", "payments")
+            space=lambda namespace: namespace[1] if namespace[0] == "teams" else None,
+            user_id=lambda: get_config()["configurable"]["user_id"],
+        )
+
+    The Memory's access check decides what that user may do there.
     """
 
-    def __init__(self, memory: Memory, *, user_at: int = 0, agent_id: str | None = None) -> None:
+    def __init__(
+        self,
+        memory: Memory,
+        *,
+        user_at: int = 0,
+        agent_id: str | None = None,
+        space: Callable[[Namespace], str | None] | None = None,
+        user_id: Callable[[], str] | None = None,
+    ) -> None:
+        if (space is None) != (user_id is None):
+            raise ValueError("space and user_id go together")
         if user_at < 0:
             raise ValueError("user_at must not be negative")
         self._memory = memory
         self._user_at = user_at
         self._agent_id = agent_id
+        self._space = space
+        self._asker = user_id
 
     def batch(self, ops: Iterable[Op]) -> list[Result]:
         """Run several operations. Reads do not see the writes of the same batch."""
@@ -82,17 +107,12 @@ class MemorbitStore(BaseStore):
         return await asyncio.to_thread(self.batch, ops)
 
     def _get(self, op: GetOp) -> Item | None:
-        user_id = self._user(op.namespace)
-        record = self._memory.get(
-            self._id(op.namespace, op.key), user_id=user_id, agent_id=self._agent_id
-        )
+        scope = self._scope(op.namespace)
+        record = self._memory.get(self._id(op.namespace, op.key), **scope)
         return Item(**_fields(record)) if record and _KEY in record.metadata else None
 
     def _put(self, op: PutOp) -> None:
-        scope: dict[str, Any] = {
-            "user_id": self._user(op.namespace),
-            "agent_id": self._agent_id,
-        }
+        scope = self._scope(op.namespace)
         id = self._id(op.namespace, op.key)
         if op.value is None:
             self._memory.forget(id, **scope)
@@ -109,20 +129,18 @@ class MemorbitStore(BaseStore):
                 raise
 
     def _search(self, op: SearchOp) -> list[SearchItem]:
-        user_id = self._user(op.namespace_prefix)
+        scope = self._scope(op.namespace_prefix)
         found: list[tuple[Record, float | None]]
         if op.query and op.query.strip():
             # The prefix and the filter apply afterwards, so ask for every match.
-            matches = self._memory.search(
-                op.query, user_id=user_id, agent_id=self._agent_id, limit=sys.maxsize
-            )
+            matches = self._memory.search(op.query, limit=sys.maxsize, **scope)
             found = [
                 (match.record, match.score)
                 for match in matches
                 if match.record.metadata.get(_KEY, {}).get("searchable", True)
             ]
         else:
-            records = self._memory.recent(user_id=user_id, agent_id=self._agent_id)
+            records = self._memory.recent(**scope)
             records.sort(key=lambda record: record.updated_at, reverse=True)
             found = [(record, None) for record in records]
 
@@ -142,10 +160,10 @@ class MemorbitStore(BaseStore):
 
     def _list_namespaces(self, op: ListNamespacesOp) -> list[Namespace]:
         conditions = op.match_conditions or ()
-        user_id = self._user(
+        scope = self._scope(
             next((tuple(c.path) for c in conditions if c.match_type == "prefix"), ())
         )
-        records = self._memory.recent(user_id=user_id, agent_id=self._agent_id)
+        records = self._memory.recent(**scope)
         found = {
             tuple(record.metadata[_KEY]["namespace"])
             for record in records
@@ -153,6 +171,17 @@ class MemorbitStore(BaseStore):
         }
         kept = {n[: op.max_depth] for n in found if all(_in_path(n, c) for c in conditions)}
         return sorted(kept)[op.offset : op.offset + op.limit]
+
+    def _scope(self, namespace: Namespace) -> dict[str, Any]:
+        space = self._space_of(namespace)
+        user_id = self._asker() if space is not None and self._asker else self._user(namespace)
+        return {"user_id": user_id, "agent_id": self._agent_id, "space": space}
+
+    def _space_of(self, namespace: Namespace) -> str | None:
+        space = self._space(namespace) if self._space and namespace else None
+        if space == "*":
+            raise ValueError(f"the namespace {namespace!r} does not say which space this is")
+        return space
 
     def _user(self, namespace: Namespace) -> str:
         user_id = namespace[self._user_at] if len(namespace) > self._user_at else "*"
@@ -166,8 +195,10 @@ class MemorbitStore(BaseStore):
     def _id(self, namespace: Namespace, key: str) -> str:
         # Fixed by the key, so an item is found without a search and two writers
         # of one key cannot create two items.
-        name = json.dumps([self._agent_id, self._user_at, list(namespace), key])
-        return uuid.uuid5(_IDS, name).hex
+        parts: list[Any] = [self._agent_id, self._user_at, list(namespace), key]
+        if (space := self._space_of(namespace)) is not None:
+            parts.append({"space": space})  # Never the id of an item that a user has.
+        return uuid.uuid5(_IDS, json.dumps(parts)).hex
 
 
 def _to_memory(

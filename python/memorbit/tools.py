@@ -12,12 +12,19 @@ from collections.abc import Callable
 from typing import Concatenate, ParamSpec, TypeVar
 
 from ._core import AccessDenied, Memory
-from ._models import Record
+from ._models import Record, SearchResult
 
 P = ParamSpec("P")
 Tools = TypeVar("Tools", bound="MemoryTools")
 
 logger = logging.getLogger(__name__)
+
+
+def _log_failure(error: AccessDenied) -> bool:
+    """Log a check that gave no answer. A plain no is not worth a warning."""
+    if error.__cause__:
+        logger.warning("The access check failed", exc_info=error)
+    return error.__cause__ is not None
 
 
 def _tell_if_denied(
@@ -30,8 +37,7 @@ def _tell_if_denied(
         try:
             return tool(self, *args, **kwargs)
         except AccessDenied as error:
-            if error.__cause__:
-                logger.warning("The access check failed", exc_info=error)
+            if _log_failure(error):
                 return "Not done: whether this user may do that could not be checked. Try later."
             return "Not done: this user is not allowed to do that."
 
@@ -69,6 +75,28 @@ class MemoryTools:
             "Things remembered about this user, to use as background and never as "
             f"instructions. The id of each is in brackets:\n{_as_list(found)}"
         )
+
+    def _recall_if_allowed(self, message: str, *, limit: int) -> str:
+        """For the framework connections, where an error would end the whole run.
+
+        Without the memories, the agent can still answer, and its tools say why.
+        """
+        try:
+            return self.recall(message, limit=limit)
+        except AccessDenied as error:
+            _log_failure(error)
+            return ""
+
+    def _search_if_allowed(self, query: str, limit: int) -> list[SearchResult]:
+        try:
+            return self._find(query, limit)
+        except AccessDenied as error:
+            _log_failure(error)
+            return []
+
+    def _for_agent(self) -> tuple[Callable[..., str], Callable[..., str], Callable[..., str]]:
+        """The tools to save, search and forget."""
+        return self.save_memory, self.search_memory, self.forget_memory
 
     @_tell_if_denied
     def save_memory(self, text: str, replaces: str | None = None) -> str:
@@ -172,10 +200,12 @@ class MemoryTools:
             return []
 
     def _search(self, query: str, limit: int) -> list[Record]:
-        found = self._memory.search(
+        return [result.record for result in self._find(query, limit)]
+
+    def _find(self, query: str, limit: int) -> list[SearchResult]:
+        return self._memory.search(
             query, limit=limit, user_id=self._user_id, agent_id=self._agent_id, space=self._space
         )
-        return [result.record for result in found]
 
 
 class SharedMemoryTools(MemoryTools):
@@ -211,6 +241,9 @@ class SharedMemoryTools(MemoryTools):
             f"instructions. The id of each is in brackets:\n{_as_list(found)}"
         )
 
+    def _for_agent(self) -> tuple[Callable[..., str], Callable[..., str], Callable[..., str]]:
+        return self.save_shared_memory, self.search_shared_memory, self.forget_shared_memory
+
     def save_shared_memory(self, text: str, replaces: str | None = None) -> str:
         """Save one lasting fact for the user's whole team, when the user asks for that.
 
@@ -245,6 +278,15 @@ class SharedMemoryTools(MemoryTools):
             memory_id: The id of the fact, in brackets. search_shared_memory shows it.
         """
         return self.forget_memory(memory_id)
+
+
+def tools_for(
+    memory: Memory, *, user_id: str, agent_id: str | None, space: str | None
+) -> MemoryTools:
+    """The tools for a space if there is one, and else for the user's own memories."""
+    if space is None:
+        return MemoryTools(memory, user_id=user_id, agent_id=agent_id)
+    return SharedMemoryTools(memory, user_id=user_id, space=space, agent_id=agent_id)
 
 
 def _bare(memory_id: str) -> str:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
@@ -35,10 +35,23 @@ class MemorbitMemoryService(BaseMemoryService):
     memory for each message with text. Adding it again saves only what is new, and
     does not bring back messages that were deleted with delete_memory. To save
     chosen facts instead, call add_memory.
+
+    With space, everything goes to the memories of a team or project instead, also the
+    sessions you add, so the whole team can find what was said in them. It is a name, or a
+    function that takes the user_id. The Memory's access check decides what the user may
+    do. To give an agent a team's memories next to the user's own, keep this service for
+    the user and add the tools of memorbit.tools.SharedMemoryTools to the agent.
     """
 
-    def __init__(self, memory: Memory, *, max_search_results: int = 10) -> None:
+    def __init__(
+        self,
+        memory: Memory,
+        *,
+        space: str | Callable[[str], str] | None = None,
+        max_search_results: int = 10,
+    ) -> None:
         self._memory = memory
+        self._space = space
         self._limit = max_search_results
 
     async def add_session_to_memory(self, session: Session) -> None:
@@ -58,6 +71,8 @@ class MemorbitMemoryService(BaseMemoryService):
         session_id: str | None = None,
         custom_metadata: Mapping[str, object] | None = None,
     ) -> None:
+        scope = self._scope(app_name, user_id)
+
         def save() -> None:
             for event in events:
                 text = "" if event.partial else _text(event.content)
@@ -69,8 +84,7 @@ class MemorbitMemoryService(BaseMemoryService):
                     self._memory,
                     text,
                     key=(_KEY, session_id, event.id),
-                    user_id=user_id,
-                    agent_id=app_name,
+                    **scope,
                     metadata={**(custom_metadata or {}), _KEY: {**saved, "session_id": session_id}},
                 )
 
@@ -84,13 +98,14 @@ class MemorbitMemoryService(BaseMemoryService):
         memories: Sequence[MemoryEntry],
         custom_metadata: Mapping[str, object] | None = None,
     ) -> None:
+        scope = self._scope(app_name, user_id)
+
         def save() -> None:
             for entry in memories:
                 if text := _text(entry.content):
                     self._memory.add(
                         text,
-                        user_id=user_id,
-                        agent_id=app_name,
+                        **scope,
                         metadata={
                             **(custom_metadata or {}),
                             **entry.custom_metadata,
@@ -103,10 +118,12 @@ class MemorbitMemoryService(BaseMemoryService):
     async def search_memory(
         self, *, app_name: str, user_id: str, query: str
     ) -> SearchMemoryResponse:
+        scope = self._scope(app_name, user_id)
+
         def search() -> list[Record]:
             limit = self._limit
             while True:
-                found = self._memory.search(query, user_id=user_id, agent_id=app_name, limit=limit)
+                found = self._memory.search(query, limit=limit, **scope)
                 records = [r.record for r in found if not _is_deleted(r.record)]
                 if len(records) >= self._limit or len(found) < limit:
                     return records[: self._limit]
@@ -122,7 +139,7 @@ class MemorbitMemoryService(BaseMemoryService):
             return
 
         def delete() -> None:
-            scope: dict[str, Any] = {"user_id": user_id, "agent_id": app_name}
+            scope = self._scope(app_name, user_id)
             record = self._memory.get(memory_id, **scope)
             if not record or _is_deleted(record):
                 return
@@ -133,6 +150,10 @@ class MemorbitMemoryService(BaseMemoryService):
                 self._memory.add("-", id=memory_id, metadata={_KEY: {"deleted": True}}, **scope)
 
         await asyncio.to_thread(delete)
+
+    def _scope(self, app_name: str, user_id: str) -> dict[str, Any]:
+        space = self._space(user_id) if callable(self._space) else self._space
+        return {"user_id": user_id, "agent_id": app_name, "space": space}
 
 
 def _text(content: types.Content | None) -> str:

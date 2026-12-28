@@ -15,8 +15,9 @@ from a2a.helpers import get_message_text, new_text_message
 from a2a.server.agent_execution import RequestContext
 from a2a.server.context import ServerCallContext
 from a2a.types import Role, SendMessageRequest
+from teams import TEAM, team_memory
 
-from memorbit import Memory
+from memorbit import AccessDenied, Memory
 from memorbit.a2a import memory_for
 
 EXAMPLE = runpy.run_path(str(Path(__file__).parent.parent / "examples" / "a2a_agent.py"))
@@ -59,3 +60,15 @@ def test_the_user_can_come_from_elsewhere():
     context = RequestContext(ServerCallContext(state={"person": "sam"}))
     tools = memory_for(context, memory, user_id=lambda c: c.call_context.state["person"])
     assert "Likes tea" in tools.recall("tea?")
+
+
+def test_a_caller_can_reach_a_teams_memories_if_the_check_allows():
+    memory = team_memory()
+    context = RequestContext(ServerCallContext())
+    sams, eves = (
+        memory_for(context, memory, user_id=lambda _: name, **TEAM) for name in ("sam", "eve")
+    )
+    assert "Tuesdays" in sams.recall("deploys")
+    assert "not allowed" in sams.save_shared_memory("x")
+    with pytest.raises(AccessDenied):
+        eves.recall("deploys")

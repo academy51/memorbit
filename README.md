@@ -509,6 +509,13 @@ storage = MemorbitStorage(SQLiteStore("crew.db"), user_id="sam")
 crew = Crew(agents=agents, tasks=tasks, memory=CrewMemory(storage=storage))
 ```
 
+If you use an [access check](https://github.com/academy51/memorbit#share-memories-and-check-who-may),
+pass it here too, as `access=`. This connection takes the store, so it doesn't see the check
+of your `Memory`.
+
+**A team's memories.** Each connection takes a `space`, and then uses the memories that a
+team shares. [How to add them](https://github.com/academy51/memorbit/blob/main/docs/access.md#with-an-agent-framework).
+
 **Anything else.** Most frameworks accept plain functions as tools:
 
 ```python
@@ -971,9 +978,8 @@ It needs the feature `local-embedder`, which is on by default.
   many have changed, it takes longer, because their old texts are not indexed. Python-written
   stores read everything.
 - An access check answers for a whole space. It doesn't get the single memory, so a rule
-  such as "only who wrote it may delete it" can't be made yet. The connections to agent
-  frameworks use a user's own memories only; for a space, give the agent the tools of
-  `SharedMemoryTools`.
+  such as "only who wrote it may delete it" can't be made yet. `memorbit-mcp` and
+  `memorbit-server` use a user's own memories only.
 - `AsyncMemory` runs the blocking calls on threads. Rust has only blocking calls.
 <!-- --8<-- [end:limits] -->
 

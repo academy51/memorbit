@@ -115,6 +115,56 @@ What one person saves in a space reaches the agents of all the others. So give w
 only to people you trust with that, and treat what comes back as information, never as
 instructions.
 
+## With an agent framework
+
+Pass `space` to the connection, and it uses that space's memories instead of the user's own.
+The user still comes from your code, and your check decides.
+
+| Framework | How to pass it |
+| --- | --- |
+| LangChain | `MemorbitMiddleware(memory, space=lambda context: context.team)` |
+| LangGraph | `MemorbitStore(memory, space=..., user_id=...)`, see below |
+| Strands | `MemorbitMemoryStore(memory, user_id="sam", space="payments")` |
+| LlamaIndex | `MemorbitMemoryBlock(memory, user_id="sam", space="payments")` |
+| Microsoft Agent Framework | `MemorbitContextProvider(memory, user_id=..., space="payments")` |
+| Google ADK | `MemorbitMemoryService(memory, space="payments")` |
+| CrewAI | `MemorbitStorage(store, user_id="sam", access=may, space="payments")` |
+| A2A | `memory_for(context, memory, space="payments")` |
+
+To give an agent both kinds, add the connection twice, once with `space` and once without.
+The tools have different names. That works with LangChain, Strands, LlamaIndex and Microsoft
+Agent Framework:
+
+```python
+agent = create_agent(model, context_schema=Context, middleware=[
+    MemorbitMiddleware(memory),
+    MemorbitMiddleware(memory, space=lambda context: context.team),
+])
+```
+
+If the user may not read the space, the agent answers without its memories. If the check
+failed, that is also in your log.
+
+**LangGraph** has one store for everything, so the namespace says which kind it is. A team's
+namespace names no user, so the store also needs to know who asks:
+
+```python
+from langgraph.config import get_config
+
+store = MemorbitStore(
+    memory,
+    user_at=1,  # ("users", "sam") and ("teams", "payments")
+    space=lambda namespace: namespace[1] if namespace[0] == "teams" else None,
+    user_id=lambda: get_config()["configurable"]["user_id"],
+)
+```
+
+**Google ADK and CrewAI** save on their own: ADK every message of a session that you add, and
+CrewAI what it finds worth keeping. With a `space`, everyone who may read it can find that.
+In ADK, `app_name` is still the `agent_id`, so only that app finds what it saved.
+
+**CrewAI needs `access` of its own**, because it takes the store and not your `Memory`.
+
 ## What each call asks
 
 | Call | Actions |
@@ -136,8 +186,8 @@ An `update` returns the whole memory, which is why it needs read as well.
   `metadata`.
 - `user_id` is trusted as given, so take it from your login session.
 - The check guards `Memory` and `AsyncMemory`. Code that uses the store or the database
-  directly goes around it, and so does a `Memory` made without it on the same store. The
-  CrewAI connection uses a store directly.
+  directly goes around it, and so does a `Memory` made without it on the same store. That
+  includes the CrewAI connection if you don't pass it `access`.
 - In the database, a space is one more owner, called `memorbit:space:payments`. No user can
   have such an id. Existing databases need no change. In MySQL and MariaDB, the name of a
   space can have up to 240 characters.

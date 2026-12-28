@@ -10,7 +10,9 @@ Changes that users will notice, newest first. Versions follow
 - `Memory(access=...)` asks a function of yours before every call, and refuses with
   `AccessDenied` unless it says yes. `memorbit.access` asks OpenFGA, Cerbos, Casbin or Open
   Policy Agent. In JavaScript, `access` takes your own function.
-- `SharedMemoryTools` gives an agent the memories of a space.
+- `SharedMemoryTools` gives an agent the memories of a space. The connections to LangChain,
+  LangGraph, Strands, LlamaIndex, Microsoft Agent Framework, Google ADK, CrewAI and A2A take
+  a `space` too. For CrewAI, pass `access` to `MemorbitStorage` as well.
 - User ids can't start with `memorbit:space:` any more.
 - In Rust, `Scope` has a new field, `space`.
 

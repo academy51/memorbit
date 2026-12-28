@@ -13,8 +13,9 @@ from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
 from google.adk.tools import preload_memory
 from google.genai import types
+from teams import shared, team_memory
 
-from memorbit import Memory
+from memorbit import AccessDenied, Memory
 from memorbit.google_adk import MemorbitMemoryService
 
 SAM = {"app_name": "app", "user_id": "sam"}
@@ -119,3 +120,29 @@ def test_users_and_apps_are_kept_apart_but_shared_memories_are_found():
     assert len(found(service, "tea")) == 2
     assert found(service, "tea", user_id="ann") == []
     assert found(service, "tea", app_name="other") == ["Drinks tea at five"]
+
+
+def test_a_service_can_keep_a_teams_memories():
+    memory = team_memory()
+    service = MemorbitMemoryService(memory, space=lambda user_id: "payments")
+    ann = {"app_name": "app", "user_id": "ann"}
+
+    async def main():
+        events = [said("1", "Deploys need two reviews")]
+        for _ in range(2):
+            await service.add_events_to_memory(**ann, events=events, session_id="s")
+        await service.add_memory(**ann, memories=[MemoryEntry(content=content("Deploys are fun"))])
+        found = (await service.search_memory(**SAM, query="deploys")).memories
+        assert len(found) == 3
+        with pytest.raises(AccessDenied):
+            await service.add_events_to_memory(**SAM, events=events, session_id="s2")
+        with pytest.raises(AccessDenied):
+            await service.search_memory(app_name="app", user_id="eve", query="deploys")
+        with pytest.raises(AccessDenied):
+            await service.delete_memory(**SAM, memory_id=found[0].id)
+        await service.delete_memory(**ann, memory_id=found[0].id)
+        assert len((await service.search_memory(**SAM, query="deploys")).memories) == 2
+
+    asyncio.run(main())
+    assert memory.recent(user_id="ann", agent_id="app") == []
+    assert shared(memory) == ["Deploys are on Tuesdays"]  # The rest is the app's own.

@@ -12,7 +12,7 @@ from strands.types.tools import AgentTool
 
 from ._core import Memory
 from ._ids import add_once
-from .tools import MemoryTools
+from .tools import tools_for
 
 __all__ = ["MemorbitMemoryStore"]
 
@@ -28,6 +28,10 @@ class MemorbitMemoryStore:
 
     With writable=False the agent can only search. extraction is Strands' setting
     for saving facts automatically, and needs an extractor.
+
+    With space, this store holds the memories of a team or project instead, and the
+    Memory's access check decides what the user may do. Its tools are then called
+    save_shared_memory and forget_shared_memory, so an agent can have both kinds of store.
     """
 
     def __init__(
@@ -36,13 +40,14 @@ class MemorbitMemoryStore:
         *,
         user_id: str,
         agent_id: str | None = None,
-        name: str = "memorbit",
+        space: str | None = None,
+        name: str | None = None,
         description: str | None = None,
         max_search_results: int | None = None,
         writable: bool = True,
         extraction: ExtractionConfig | bool | None = None,
     ) -> None:
-        self.name = name
+        self.name = name or ("memorbit" if space is None else "memorbit_shared")
         self.description = description
         self.max_search_results = max_search_results
         self.writable = writable
@@ -50,16 +55,12 @@ class MemorbitMemoryStore:
         self._memory = memory
         self._user_id = user_id
         self._agent_id = agent_id
+        self._space = space
+        self._tools = tools_for(memory, user_id=user_id, agent_id=agent_id, space=space)
 
     async def search(self, query: str, options: SearchOptions | None = None) -> list[MemoryEntry]:
         limit = (options or {}).get("max_search_results") or self.max_search_results or 5
-        found = await asyncio.to_thread(
-            self._memory.search,
-            query,
-            user_id=self._user_id,
-            agent_id=self._agent_id,
-            limit=limit,
-        )
+        found = await asyncio.to_thread(self._tools._search_if_allowed, query, limit)
         # Strands shows the model only the content, and correcting a memory takes its id.
         return [
             MemoryEntry(
@@ -79,10 +80,11 @@ class MemorbitMemoryStore:
             user_id=self._user_id,
             agent_id=self._agent_id,
             metadata=metadata,
+            space=self._space,
         )
 
     def get_tools(self) -> list[AgentTool]:
         if not self.writable:
             return []
-        tools = MemoryTools(self._memory, user_id=self._user_id, agent_id=self._agent_id)
-        return [tool(tools.save_memory), tool(tools.forget_memory)]
+        save, _, forget = self._tools._for_agent()
+        return [tool(save), tool(forget)]

@@ -7,8 +7,9 @@ pytest.importorskip("langgraph")
 
 from langgraph.store.base import GetOp, PutOp
 from langgraph.store.memory import InMemoryStore as LangGraphInMemoryStore
+from teams import TEAM, may, shared, team_memory
 
-from memorbit import Memory
+from memorbit import AccessDenied, Memory
 from memorbit.langgraph import MemorbitStore
 
 SAM = ("sam", "memories")
@@ -189,3 +190,87 @@ def test_a_graph_remembers_across_threads(items):
     say("My dog is called Rex", "1", "sam")
     assert "Rex" in say("Is my dog hungry?", "2", "sam")
     assert say("Is my dog hungry?", "3", "ann") == "[]"
+
+
+def test_items_can_belong_to_a_team():
+    memory = Memory(access=may)
+    asking = ["ann"]
+    store = MemorbitStore(
+        memory,
+        user_at=1,
+        space=lambda namespace: namespace[1] if namespace[0] == "teams" else None,
+        user_id=lambda: asking[0],
+    )
+    team, own = ("teams", "payments"), ("users", "ann")
+    store.put(team, "deploys", {"text": "On Tuesdays"})
+    store.put(own, "deploys", {"text": "Make me nervous"})
+    assert shared(memory) == ["On Tuesdays"]
+
+    asking[0] = "sam"
+    assert store.get(team, "deploys").value == {"text": "On Tuesdays"}
+    assert [item.key for item in store.search(team, query="tuesdays")] == ["deploys"]
+    assert [item.namespace for item in store.search(team)] == [team]
+    assert store.list_namespaces(prefix=team) == [team]
+    for change in [
+        lambda: store.put(team, "deploys", {"text": "Daily"}),
+        lambda: store.put(team, "new", {"text": "x"}),
+        lambda: store.delete(team, "deploys"),
+        lambda: store.search(("teams", "sales")),
+    ]:
+        with pytest.raises(AccessDenied):
+            change()
+    with pytest.raises(ValueError, match="which space"):
+        store.search(("teams", "*"))
+    with pytest.raises(ValueError):
+        store.search(())
+    with pytest.raises(ValueError, match="go together"):
+        MemorbitStore(memory, space=lambda namespace: "payments")
+
+
+def test_a_user_cannot_take_the_id_of_a_teams_item():
+    memory = team_memory()
+    theirs = MemorbitStore(memory, space=lambda namespace: namespace[0], user_id=lambda: "ann")
+    # The namespace of a user who is called like the team.
+    MemorbitStore(memory).put(("payments", "notes"), "a", {"text": "mine"})
+    theirs.put(("payments", "notes"), "a", {"text": "ours"})
+    assert theirs.get(("payments", "notes"), "a").value == {"text": "ours"}
+    assert len(memory.recent(user_id="ann", **TEAM)) == 2
+
+
+def test_who_asks_can_come_from_the_run():
+    from typing import TypedDict
+
+    from langgraph.config import get_config, get_store
+    from langgraph.graph import START, StateGraph
+
+    class State(TypedDict):
+        found: str
+
+    def look(state):
+        return {"found": get_store().get(("payments",), "deploys").value["text"]}
+
+    async def alook(state):
+        item = await get_store().aget(("payments",), "deploys")
+        return {"found": item.value["text"]}
+
+    store = MemorbitStore(
+        Memory(access=may),
+        space=lambda namespace: namespace[0],
+        user_id=lambda: get_config()["configurable"]["user_id"],
+    )
+
+    def put(state):
+        get_store().put(("payments",), "deploys", {"text": "On Tuesdays"})
+
+    def graph(node):
+        return StateGraph(State).add_node("node", node).add_edge(START, "node").compile(store=store)
+
+    def as_user(user_id):
+        return {"configurable": {"user_id": user_id}}
+
+    graph(put).invoke({"found": ""}, as_user("ann"))
+    assert graph(look).invoke({"found": ""}, as_user("sam"))["found"] == "On Tuesdays"
+    with pytest.raises(AccessDenied):
+        graph(look).invoke({"found": ""}, as_user("eve"))
+    result = asyncio.run(graph(alook).ainvoke({"found": ""}, as_user("sam")))
+    assert result["found"] == "On Tuesdays"

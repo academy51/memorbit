@@ -10,6 +10,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langgraph.checkpoint.memory import InMemorySaver
+from teams import TEAM, broken, shared, team_memory
 
 from memorbit import Memory
 from memorbit.langchain import MemorbitMiddleware
@@ -144,3 +145,56 @@ def test_the_user_can_come_from_elsewhere():
     model = ScriptedModel(answers=["Rex."])
     say(agent(model, memory, user_id=lambda context: f"team-{context.user_id}"), "My dog?")
     assert "Rex" in model.seen[0][0].text
+
+
+def team_agent(model, memory):
+    both = [
+        MemorbitMiddleware(memory),
+        MemorbitMiddleware(memory, space=lambda context: "payments"),
+    ]
+    return create_agent(model, middleware=both, context_schema=Context, checkpointer=InMemorySaver())
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_an_agent_can_have_a_teams_memories_next_to_the_users_own(asynchronous):
+    memory = team_memory(keep_sources=True)
+    memory.add("Deploys make Sam nervous", user_id="sam")
+    fact = {"text": "Deploys need two reviews"}
+    model = ScriptedModel(
+        answers=[
+            call("save_shared_memory", **fact), "Sorry.",
+            call("save_shared_memory", **fact), "Saved.",
+        ]
+    )  # fmt: skip
+    bot = team_agent(model, memory)
+
+    def ask(user):
+        messages = {"messages": [("user", "Deploys? My boss is a pain")]}
+        config = {"configurable": {"thread_id": user}}
+        if asynchronous:
+            return asyncio.run(bot.ainvoke(messages, config, context=Context(user)))
+        return bot.invoke(messages, config, context=Context(user))
+
+    result = ask("sam")
+    prompt = str(model.seen[0][0].content)
+    assert "Deploys are on Tuesdays" in prompt and "Deploys make Sam nervous" in prompt
+    assert {t.name for t in model.offered} == {
+        f"{verb}_{kind}memory" for verb in ("save", "search", "forget") for kind in ("", "shared_")
+    }
+    [answer] = [m.text for m in result["messages"] if isinstance(m, ToolMessage)]
+    assert answer == "Not done: this user is not allowed to do that."
+    assert shared(memory) == ["Deploys are on Tuesdays"]
+
+    ask("ann")
+    assert "nervous" not in str(model.seen[2][0].content)
+    [newest, _] = memory.recent(user_id="ann", **TEAM)
+    assert newest.text == fact["text"]
+    assert newest.source is None  # The rest of the message was not for the team.
+
+
+def test_the_agent_still_answers_someone_who_may_not_read(caplog):
+    model = ScriptedModel(answers=["Hello.", "Hello."])
+    say(agent(model, team_memory(), space=lambda context: "payments"), "Deploys?", user="eve")
+    assert "Tuesdays" not in str(model.seen[0]) and not caplog.records
+    say(agent(model, Memory(access=broken)), "Deploys?")
+    assert "no answer" in caplog.text

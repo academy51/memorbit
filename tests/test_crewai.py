@@ -11,8 +11,9 @@ pytest.importorskip("crewai")
 from crewai import Memory as CrewMemory
 from crewai.memory.storage.backend import StorageBackend
 from crewai.memory.types import MemoryRecord
+from teams import TEAM, broken, may
 
-from memorbit import InMemoryStore, Memory
+from memorbit import AccessDenied, InMemoryStore, Memory
 from memorbit.crewai import MemorbitStorage
 
 TEA, CHESS = [1.0, 0.0], [0.0, 1.0]
@@ -128,3 +129,57 @@ def test_crewais_own_memory_works_on_it():
     assert crew.forget(scope="/food") == 1
     assert [r.content for r in crew.list_records()] == ["Plays chess"]
     crew.close()
+
+
+def test_every_call_asks_the_access_check():
+    asked = []
+    store = InMemoryStore()
+    saved = record("Likes tea")
+    MemorbitStorage(store, user_id="sam").save([saved])
+
+    def nobody(access):
+        asked.append((access.user_id, access.space))
+        return False
+
+    storage = MemorbitStorage(store, user_id="sam", access=nobody)
+    for call in [
+        lambda: storage.save([record("x")]),
+        lambda: storage.save([record("x", embedding=None)]),
+        lambda: storage.search(TEA),
+        lambda: storage.update(saved),
+        lambda: storage.get_record(saved.id),
+        lambda: storage.delete(record_ids=[saved.id]),
+        storage.reset,
+        storage.list_records,
+        storage.list_scopes,
+        storage.list_categories,
+        storage.count,
+        lambda: storage.get_scope_info("/"),
+    ]:
+        asked.clear()
+        with pytest.raises(AccessDenied):
+            call()
+        assert asked == [("sam", None)]
+    with pytest.raises(AccessDenied):
+        MemorbitStorage(store, user_id="sam", access=broken).count()
+    with pytest.raises(ValueError, match="needs an access check"):
+        MemorbitStorage(store, user_id="sam", **TEAM).count()
+    assert MemorbitStorage(store, user_id="sam").count() == 1
+
+
+def test_a_team_can_share_records(store):
+    anns, sams, eves = (
+        MemorbitStorage(store, user_id=name, access=may, **TEAM) for name in ("ann", "sam", "eve")
+    )
+    saved = record("Deploys are on Tuesdays", id="not-a-uuid")
+    anns.save([saved])
+    assert contents(sams.search(TEA)) == ["Deploys are on Tuesdays"]
+    assert sams.get_record("not-a-uuid") == saved
+    with pytest.raises(AccessDenied):
+        sams.reset()
+    with pytest.raises(AccessDenied):
+        eves.search(TEA)
+    assert MemorbitStorage(store, user_id="ann").count() == 0
+    MemorbitStorage(store, user_id="ann").save([saved])  # The same id, but her own.
+    anns.reset()
+    assert sams.count() == 0 and MemorbitStorage(store, user_id="ann").count() == 1

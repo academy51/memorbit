@@ -8,7 +8,7 @@ if TYPE_CHECKING:
     from ._core import Changes
 
 # core/src/access.rs has the same.
-_SPACE_OWNER = "memorbit:space:"
+SPACE_OWNER = "memorbit:space:"
 
 
 @dataclass(frozen=True)
@@ -45,7 +45,7 @@ class Record:
 
         For a memory in a space, user_id is a name that memorbit made for the space.
         """
-        name = self.user_id.removeprefix(_SPACE_OWNER)
+        name = self.user_id.removeprefix(SPACE_OWNER)
         return None if name == self.user_id else name
 
     def revise(self, changes: Changes) -> Revision:

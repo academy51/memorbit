@@ -12,6 +12,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
+from teams import TEAM
+from teams import may as team
 from test_learning import ScriptedModel, decide, facts
 
 from memorbit import Access, AccessDenied, AsyncMemory, InMemoryStore, Memory
@@ -19,15 +21,6 @@ from memorbit.access import Casbin, Cerbos, OpenFGA, OpenPolicyAgent
 from memorbit.tools import MemoryTools, SharedMemoryTools
 
 POLICIES = Path(__file__).parent.parent / "examples" / "access"
-TEAM = {"space": "payments"}
-
-
-def team(access):
-    """Ann may do everything in the payments space, and Sam may read there."""
-    if access.space is None:
-        return True
-    actions = {"ann": ("read", "write", "delete"), "sam": ("read",)}.get(access.user_id, ())
-    return access.space == "payments" and access.action in actions
 
 
 def test_a_space_is_shared_by_those_whom_the_check_allows():

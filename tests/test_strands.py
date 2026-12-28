@@ -7,6 +7,7 @@ pytest.importorskip("strands")
 from strands import Agent
 from strands.memory import MemoryManager
 from strands.models import Model
+from teams import TEAM, broken, shared, team_memory
 
 from memorbit import Memory
 from memorbit.strands import MemorbitMemoryStore
@@ -93,3 +94,37 @@ def test_a_repeated_write_is_saved_once():
     asyncio.run(main())
     [record] = memory.recent(user_id="sam")
     assert record.metadata == {"from": "test"}
+
+
+def test_an_agent_can_have_a_teams_memories_next_to_the_users_own(caplog):
+    memory = team_memory()
+
+    def ask(user_id, *answers):
+        model = ScriptedModel(*answers)
+        stores = [
+            MemorbitMemoryStore(memory, user_id=user_id),
+            MemorbitMemoryStore(memory, user_id=user_id, **TEAM),
+        ]
+        manager = MemoryManager(stores=stores)
+        Agent(model=model, memory_manager=manager, callback_handler=None)("When are deploys?")
+        return model
+
+    save = ("save_shared_memory", '{"text": "Deploys need two reviews"}')
+    sam = ask("sam", save, "Sorry.")
+    assert {"save_memory", "forget_memory", "save_shared_memory"} <= set(sam.offered)
+    assert "Deploys are on Tuesdays" in sam.seen[0]
+    assert "not allowed" in sam.seen[1] and len(shared(memory)) == 1
+    ask("ann", save, "Saved.")
+    assert shared(memory)[0] == "Deploys need two reviews"
+    assert memory.recent(user_id="ann") == []
+    assert "Tuesdays" not in ask("eve", "Hello.").seen[0]
+
+    store = MemorbitMemoryStore(memory, user_id="ann", **TEAM)
+    for _ in range(2):
+        asyncio.run(store.add("Found by itself"))
+    assert shared(memory).count("Found by itself") == 1
+
+    assert not caplog.records
+    unsure = MemorbitMemoryStore(Memory(access=broken), user_id="sam")
+    assert asyncio.run(unsure.search("deploys")) == []
+    assert "no answer" in caplog.text

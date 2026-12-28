@@ -12,6 +12,7 @@ from agent_framework import (
     FunctionInvocationLayer,
     Message,
 )
+from teams import TEAM, broken, shared, team_memory
 
 from memorbit import Memory
 from memorbit.agent_framework import MemorbitContextProvider
@@ -65,3 +66,31 @@ def test_a_session_without_a_user_is_refused():
     agent = Agent(ScriptedClient("Hi."), context_providers=[provider])
     with pytest.raises(KeyError):
         asyncio.run(agent.run("Hello"))
+
+
+def test_an_agent_can_have_a_teams_memories_next_to_the_users_own():
+    memory = team_memory(keep_sources=True)
+
+    def ask(user, *answers):
+        client = ScriptedClient(*answers)
+        providers = [
+            MemorbitContextProvider(memory, user_id=user),
+            MemorbitContextProvider(memory, user_id=user, space=lambda session: "payments"),
+        ]
+        asyncio.run(Agent(client, context_providers=providers).run("When are deploys?"))
+        return client.seen
+
+    save = ("save_shared_memory", {"text": "Deploys need two reviews"})
+    assert "Deploys are on Tuesdays" in ask("sam", save, "Sorry.")[0]
+    assert len(shared(memory)) == 1
+    ask("ann", save, "Saved.")
+    assert shared(memory)[0] == "Deploys need two reviews"
+    assert memory.recent(user_id="ann", **TEAM)[0].source is None
+    ask("ann", ("save_memory", {"text": "Likes tea"}), "Saved.")
+    assert memory.recent(user_id="ann")[0].source == "When are deploys?"
+    assert "Tuesdays" not in ask("eve", "Hello.")[0]
+
+
+def test_the_agent_still_answers_if_the_check_fails(caplog):
+    say(ScriptedClient("Hello."), Memory(access=broken), "Hi")
+    assert "no answer" in caplog.text

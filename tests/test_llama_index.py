@@ -9,6 +9,7 @@ from llama_index.core.base.llms.types import ToolCallBlock
 from llama_index.core.llms import ChatMessage
 from llama_index.core.llms.mock import MockFunctionCallingLLM
 from llama_index.core.memory import Memory as LlamaMemory
+from teams import TEAM, broken, shared, team_memory
 
 from memorbit import Memory
 from memorbit.llama_index import MemorbitMemoryBlock
@@ -67,3 +68,39 @@ def test_two_blocks_do_not_mix_their_users():
     for user_id, expected in (("sam", True), ("ann", False)):
         block = MemorbitMemoryBlock(memory, user_id=user_id, name=user_id)
         assert ("Likes tea" in asyncio.run(block.aget(question))) == expected
+
+
+def test_an_agent_can_have_a_teams_memories_next_to_the_users_own(caplog):
+    memory = team_memory()
+
+    def ask(user_id, *answers):
+        llm, seen = scripted(*answers)
+        blocks = [
+            MemorbitMemoryBlock(memory, user_id=user_id),
+            MemorbitMemoryBlock(memory, user_id=user_id, **TEAM),
+        ]
+
+        async def main():
+            tools = [tool for block in blocks for tool in block.tools()]
+            agent = FunctionAgent(llm=llm, tools=tools, streaming=False)
+            chat = LlamaMemory.from_defaults(memory_blocks=blocks)
+            await agent.run("When are deploys?", memory=chat)
+
+        asyncio.run(main())
+        return seen
+
+    save = ("save_shared_memory", {"text": "Deploys need two reviews"})
+    assert "Deploys are on Tuesdays" in ask("sam", save, "Sorry.")[0]
+    assert len(shared(memory)) == 1
+    ask("ann", save, "Saved.")
+    assert shared(memory)[0] == "Deploys need two reviews"
+    assert "Tuesdays" not in ask("eve", "Hello.")[0]
+
+    block = MemorbitMemoryBlock(memory, user_id="ann", **TEAM)
+    asyncio.run(block._aput([ChatMessage(role="user", content="An old message")]))
+    assert shared(memory)[0] == "An old message"
+
+    assert not caplog.records
+    unsure = MemorbitMemoryBlock(Memory(access=broken), user_id="sam")
+    assert asyncio.run(unsure._aget([ChatMessage(role="user", content="Hi")])) == ""
+    assert "no answer" in caplog.text
