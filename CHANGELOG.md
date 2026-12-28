@@ -5,6 +5,10 @@ Changes that users will notice, newest first. Versions follow
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.0.3 (2026-12-28)
+
 - Memories that several users share: pass `space`, such as the name of a team. Whether the
   user may is up to your own access system.
 - `Memory(access=...)` asks a function of yours before every call, and refuses with

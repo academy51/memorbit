@@ -4,4 +4,4 @@ resolver = "3"
 
 # The version for Rust and Python. Keep the one in package.json the same.
 [workspace.package]
-version = "0.0.2"
+version = "0.0.3"
