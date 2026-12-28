@@ -1,6 +1,6 @@
 {
   "name": "memorbit",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "private": true,
   "description": "Pluggable long-term memory for AI agents and chat agents",
   "license": "MIT",
