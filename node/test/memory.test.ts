@@ -45,6 +45,12 @@ test("a missing or wrong user is refused", async () => {
   await assert.rejects(memory.recent({ userId: "" }), { message: "userId must not be empty" });
 });
 
+test("a wrong keepExpired is refused", () => {
+  for (const keepExpired of [-1, NaN, "1"]) {
+    assert.throws(() => new Memory({ keepExpired: keepExpired as number }), InvalidError);
+  }
+});
+
 test("forgetUser with an agent is refused", async () => {
   const memory = new Memory();
   await memory.add("x", sam);

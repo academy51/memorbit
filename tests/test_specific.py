@@ -538,3 +538,20 @@ def test_mongodb_connection_failures_say_why(mongodb_url):
         MongoDBStore(mongodb_url, max_connections=0)
     with pytest.raises(StorageError, match="refused"):
         MongoDBStore("mongodb://127.0.0.1:1/x?serverSelectionTimeoutMS=200")
+
+
+def test_a_call_succeeds_even_if_expired_memories_cannot_be_deleted():
+    class ReadOnly(example_store()):
+        def delete_expired(self, now):
+            raise PermissionError("read only")
+
+    memory = Memory(ReadOnly())
+    added = memory.add("Likes tea", user_id="u1")
+    assert memory.recent(user_id="u1") == [added]
+    with pytest.raises(PermissionError, match="read only"):
+        memory.forget_expired()
+
+
+def test_keep_expired_must_not_be_negative():
+    with pytest.raises(ValueError, match="keep_expired"):
+        Memory(keep_expired=timedelta(days=-1))

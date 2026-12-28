@@ -42,9 +42,12 @@ class MemoryTools:
     def save_memory(self, text: str, replaces: str | None = None) -> str:
         """Remember one lasting fact about the user, for future conversations.
 
+        Call it once for each fact: a pet's name and a diet are two facts.
+
         Args:
             text: The fact as one short sentence that makes sense on its own.
             replaces: The id of a remembered fact that this one corrects or updates.
+                Ids are in brackets, and search_memory shows them.
         """
         return self.save(text, replaces=replaces)
 
@@ -64,13 +67,17 @@ class MemoryTools:
     def forget_memory(self, memory_id: str) -> str:
         """Permanently delete one remembered fact, when the user asks for that.
 
+        If the memory also says something that should stay, call save_memory instead,
+        with only that part as text and this id as replaces.
+
         Args:
-            memory_id: The id of the fact.
+            memory_id: The id of the fact, which is in brackets. search_memory shows it.
         """
-        if not memory_id.strip():
-            return _unknown(memory_id)
+        memory_id = _bare(memory_id)
+        if not memory_id:
+            return self._unknown(memory_id)
         found = self._memory.forget(memory_id, user_id=self._user_id, agent_id=self._agent_id)
-        return "Deleted." if found else _unknown(memory_id)
+        return "Deleted." if found else self._unknown(memory_id, memory_id)
 
     def save(self, text: str, *, replaces: str | None = None, source: str | None = None) -> str:
         """Do what save_memory does, and pass on the message that the fact came from.
@@ -82,7 +89,7 @@ class MemoryTools:
             return "Nothing saved: the text is empty."
         source = source if source and source.strip() else None
         # Models often send "" for an argument they mean to leave out.
-        if replaces and replaces.strip():
+        if replaces := _bare(replaces or ""):
             record = self._memory.update(
                 replaces,
                 text=text,
@@ -90,11 +97,31 @@ class MemoryTools:
                 user_id=self._user_id,
                 agent_id=self._agent_id,
             )
-            return f"Updated [{record.id}]." if record else _unknown(replaces)
+            return f"Updated [{record.id}]." if record else self._unknown(replaces, text)
         record = self._memory.add(
             text, source=source, user_id=self._user_id, agent_id=self._agent_id
         )
-        return f"Saved as [{record.id}]."
+        saved = f"Saved as [{record.id}]."
+        # Models often forget to look for what a new fact makes out of date.
+        others = [other for other in self._search(text, 4) if other.id != record.id][:3]
+        if not others:
+            return saved
+        return (
+            f"{saved} These were remembered before. If the new fact makes one of them wrong or "
+            f"says the same, delete that one with its id:\n{_as_list(others)}"
+        )
+
+    def _unknown(self, memory_id: str, query: str = "") -> str:
+        """Models make up ids, or pass the text of a memory, so show them the real ones."""
+        if found := self._search(query, 3):
+            return (
+                f"Nothing changed yet, because {memory_id!r} is not the id of a memory. Call this "
+                f"tool again with the id of the one you mean:\n{_as_list(found)}"
+            )
+        return (
+            f"Nothing changed yet, because {memory_id!r} is not the id of a memory. Find the id "
+            "with search_memory, and call this tool again."
+        )
 
     def _search(self, query: str, limit: int) -> list[Record]:
         found = self._memory.search(
@@ -103,9 +130,10 @@ class MemoryTools:
         return [result.record for result in found]
 
 
+def _bare(memory_id: str) -> str:
+    """Models often copy the brackets around an id too."""
+    return memory_id.strip(" \n[]\"'`")
+
+
 def _as_list(records: list[Record]) -> str:
     return "\n".join(f"- [{record.id}] {record.text}" for record in records)
-
-
-def _unknown(memory_id: str) -> str:
-    return f"Nothing changed: there is no memory with the id {memory_id!r}."

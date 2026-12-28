@@ -63,3 +63,39 @@ def test_the_newest_memories_can_be_listed(memory):
 def test_the_original_message_is_passed_on(memory):
     MemoryTools(memory, user_id="sam").save("Allergic to nuts", source="Nuts nearly killed me")
     assert memory.recent(user_id="sam")[0].source == "Nuts nearly killed me"
+
+
+def test_a_made_up_id_shows_the_real_ones():
+    memory = Memory()
+    record = memory.add("User is vegetarian", user_id="sam")
+    memory.add("Is vegetarian too", user_id="kim")
+    tools = MemoryTools(memory, user_id="sam")
+    shown = f"- [{record.id}] User is vegetarian"
+    answer = tools.forget_memory("vegetarian")
+    assert answer.startswith("Nothing changed") and answer.endswith(f"\n{shown}")
+    answer = tools.save_memory("Is no longer vegetarian", replaces="diet")
+    assert answer.startswith("Nothing changed") and answer.endswith(f"\n{shown}")
+    assert "search_memory" in tools.forget_memory("0b1c")
+    assert memory.recent(user_id="sam") == [record]
+
+
+def test_an_id_may_come_with_its_brackets():
+    memory = Memory()
+    record = memory.add("Has a dog called Biscuit", user_id="sam")
+    tools = MemoryTools(memory, user_id="sam")
+    assert tools.save_memory("Has a dog called Waffle", replaces=f"[{record.id}]") == (
+        f"Updated [{record.id}]."
+    )
+    assert tools.forget_memory(f"'[{record.id}]' ") == "Deleted."
+    assert memory.recent(user_id="sam") == []
+
+
+def test_saving_shows_what_may_be_out_of_date():
+    memory = Memory()
+    memory.add("Dog of Kim", user_id="kim")
+    tools = MemoryTools(memory, user_id="sam")
+    assert "\n" not in tools.save_memory("Has a dog called Biscuit")
+    [old] = memory.recent(user_id="sam")
+    answer = tools.save_memory("The dog is called Waffle now")
+    assert answer.endswith(f"\n- [{old.id}] Has a dog called Biscuit")
+    assert len(memory.recent(user_id="sam")) == 2

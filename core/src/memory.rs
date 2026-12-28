@@ -1,6 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, TimeDelta, Utc};
 
@@ -24,6 +25,8 @@ const MATCHES_PER_FACT: usize = 5;
 const NEWEST: usize = 20;
 /// How many memories the model looks through at once for duplicates.
 const MERGE_BATCH: usize = 200;
+/// How often calls also delete what has expired.
+const CLEANING_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 /// What [`Memory::add_with`] can save besides the text.
 #[derive(Clone, Debug, Default)]
@@ -62,6 +65,8 @@ pub struct Memory {
     /// The vector size that the store accepted, once it has.
     dimensions: OnceLock<u32>,
     keep_sources: bool,
+    keep_expired: Option<TimeDelta>,
+    next_cleaning: Mutex<Option<Instant>>,
 }
 
 impl Memory {
@@ -73,6 +78,8 @@ impl Memory {
             model: None,
             dimensions: OnceLock::new(),
             keep_sources: false,
+            keep_expired: Some(TimeDelta::zero()),
+            next_cleaning: Mutex::new(None),
         }
     }
 
@@ -118,6 +125,18 @@ impl Memory {
         self
     }
 
+    /// How long expired memories stay in the database, hidden. No time by default.
+    /// `None` keeps them until you call [`Memory::forget_expired`].
+    ///
+    /// The first call and then one call an hour also delete, for every user, what
+    /// expired longer ago than this. If that fails, the call itself still succeeds,
+    /// and it is tried again an hour later.
+    pub fn keep_expired(mut self, time: Option<TimeDelta>) -> Self {
+        // Less than no time would delete memories that have not expired.
+        self.keep_expired = time.map(|time| time.max(TimeDelta::zero()));
+        self
+    }
+
     /// Stores a memory. If the scope has no agent, all the user's agents share it.
     pub fn add(&self, text: &str, scope: &Scope, metadata: Metadata) -> Result<Record> {
         self.add_with(text, scope, AddOptions { metadata, ..AddOptions::default() })
@@ -137,7 +156,9 @@ impl Memory {
         let expires_at = options.expires_at.map(check_expiry).transpose()?;
         check("text", text)?;
         let new = NewText { text: text.to_owned(), source, embedding: self.embed(text)? };
-        self.insert(id, new, scope, options.metadata, expires_at)
+        let record = self.insert(id, new, scope, options.metadata, expires_at)?;
+        self.clean();
+        Ok(record)
     }
 
     fn insert(
@@ -176,7 +197,9 @@ impl Memory {
             return Ok(Vec::new());
         }
         let embedding = self.embed(query)?;
-        self.store.search(scope, query, embedding.as_deref(), limit)
+        let found = self.store.search(scope, query, embedding.as_deref(), limit)?;
+        self.clean();
+        Ok(found)
     }
 
     /// Searches what was known at a time in the past: each memory with the text it had
@@ -201,7 +224,9 @@ impl Memory {
             return Ok(Vec::new());
         }
         let embedding = self.embed(query)?;
-        self.store.search_as_of(scope, query, embedding.as_deref(), limit, as_of)
+        let found = self.store.search_as_of(scope, query, embedding.as_deref(), limit, as_of)?;
+        self.clean();
+        Ok(found)
     }
 
     pub fn get(&self, id: &str, scope: &Scope) -> Result<Option<Record>> {
@@ -214,7 +239,9 @@ impl Memory {
     pub fn recent(&self, scope: &Scope, limit: Option<usize>) -> Result<Vec<Record>> {
         check_scope(scope)?;
         limit.map_or(Ok(()), check_limit)?;
-        self.store.recent(scope, limit)
+        let records = self.store.recent(scope, limit)?;
+        self.clean();
+        Ok(records)
     }
 
     /// Returns every version of a memory, newest first. The first is the current
@@ -264,11 +291,11 @@ impl Memory {
                 Some(NewText { text: text.to_owned(), source, embedding: self.embed(text)? })
             }
         };
-        self.store.update(
-            id,
-            scope,
-            &Changes { updated_at: now(), text, metadata, expires_at, only_embedding: false },
-        )
+        let changes =
+            Changes { updated_at: now(), text, metadata, expires_at, only_embedding: false };
+        let updated = self.store.update(id, scope, &changes)?;
+        self.clean();
+        Ok(updated)
     }
 
     /// Permanently deletes one memory and its history. Returns whether it existed in scope.
@@ -291,9 +318,9 @@ impl Memory {
         self.store.delete_all(user_id, None)
     }
 
-    /// Permanently deletes every user's expired memories with their history, and
-    /// returns how many there were. They are already hidden, but stay in the
-    /// database until you call this, for example once a day.
+    /// Permanently deletes every user's expired memories with their history now, and
+    /// returns how many there were. Other calls do this too, once an hour, unless
+    /// [`Memory::keep_expired`] says otherwise.
     pub fn forget_expired(&self) -> Result<u64> {
         self.store.delete_expired(Utc::now())
     }
@@ -324,10 +351,25 @@ impl Memory {
         Ok(count)
     }
 
+    fn clean(&self) {
+        let before = self.keep_expired.and_then(|keep| Utc::now().checked_sub_signed(keep));
+        let Some(before) = before else { return };
+        {
+            let mut next = self.next_cleaning.lock().unwrap_or_else(PoisonError::into_inner);
+            let now = Instant::now();
+            if next.is_some_and(|next| now < next) {
+                return;
+            }
+            *next = Some(now + CLEANING_INTERVAL);
+        }
+        // The caller asked for something else, and that has worked.
+        self.store.delete_expired(before).ok();
+    }
+
     /// Picks out what the user said about themselves and saves what is new.
     ///
-    /// Asks the model once for facts, and once more to compare them with what is
-    /// already saved. A fact is saved only if the user's own words back it. One that
+    /// Asks the model for facts, a second time if it finds none, and then to compare
+    /// them with what is already saved. A fact is saved only if the user's own words back it. One that
     /// is already known is skipped, and one that makes a memory out of date updates
     /// it and keeps the old text as history. Nothing is ever deleted.
     ///
@@ -350,8 +392,13 @@ impl Memory {
         if !learn::user_spoke(messages) {
             return Ok(learned);
         }
-        let answer = ask(model, &learn::facts_prompt(messages, instructions, Utc::now()))?;
-        let (facts, skipped) = learn::read_facts(&answer, messages, Utc::now())?;
+        let prompt = learn::facts_prompt(messages, instructions, Utc::now());
+        let answer = ask(model, &prompt)?;
+        let (mut facts, mut skipped) = learn::read_facts(&answer, messages, Utc::now())?;
+        if facts.is_empty() && skipped.is_empty() {
+            let answer = ask(model, &learn::second_look_prompt(&prompt))?;
+            (facts, skipped) = learn::read_facts(&answer, messages, Utc::now())?;
+        }
         learned.skipped = skipped;
         if facts.is_empty() {
             return Ok(learned);
@@ -448,6 +495,7 @@ impl Memory {
                 learned.skip(&text, SkipReason::AlreadyKnown);
             }
         }
+        self.clean();
         Ok(learned)
     }
 

@@ -24,6 +24,15 @@ Changes that users will notice, newest first. Versions follow
 - `embed_missing` adds embeddings to memories that were saved without them.
 - Searches by meaning over many memories miss fewer of the best matches.
 - In Rust, stores of your own need the new `only_embedding` of `Changes` in `update`.
+- Expired memories are deleted automatically, about once an hour while your app uses
+  memorbit. `keep_expired` keeps them longer, or until you call `forget_expired`.
+- `learn` finds more facts, above all how people want to be answered and what they say in
+  passing. It gets ends such as "until Friday" right more often, and a model answer
+  with a bracket wrong no longer loses its facts.
+- A benchmark for `learn` that you can run with your own model.
+- The memory tools for agents accept ids in brackets, as models often write them, and
+  show similar older memories after a save, so that the model can remove outdated ones.
+- With Strands, the model sees the ids of memories, so it can correct and forget them.
 
 ## 0.0.1 (2026-12-28)
 

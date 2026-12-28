@@ -150,6 +150,8 @@ Everything else is as in the Python guides, with these differences:
 
 - Names are in camel case, such as `forgetUser` and `expiresAt`, and a missing value is
   `null`.
+- `keepExpired` is in milliseconds, and `null` keeps expired memories until you call
+  `forgetExpired`.
 - Every call returns a promise and runs on another thread, so it doesn't hold up your
   server. Up to 16 calls run at once. Change that with `maxThreads`.
 - `search` takes a `Date` as `asOf`, to search what was known then.
@@ -234,7 +236,7 @@ and memorbit checks before it saves:
   assistant's own claims and old memories in the system prompt. Code blocks, quoted
   lines and longer texts in quotation marks don't count, because people paste them.
 - **Known facts are skipped**, also when they are worded differently.
-- **Outdated facts are updated**, with the old text kept as history. `learn` never
+- **Outdated facts are updated**, with the old text kept as history. `learn` itself never
   deletes anything.
 - **Passwords, keys and card numbers are skipped** when they are easy to recognise.
 - **Facts that end get an end.** "I'm in Paris until Friday" [expires](https://github.com/academy51/memorbit#let-memories-expire)
@@ -243,15 +245,20 @@ and memorbit checks before it saves:
   all the user's agents but doesn't change them.
 
 If the model fails or its answer makes no sense, `learn` raises an error and saves
-nothing. Each call asks the model once, or twice if there are memories to compare with,
-so call it after a conversation or every few messages, away from the reply that the user
-is waiting for. Pass each message once. To steer it, add
-`instructions="Only save food preferences."`.
+nothing. Each call asks the model for facts, a second time if it finds none, and once more
+if there are memories to compare them with. So call it after a conversation or every few
+messages, away from the reply that the user is waiting for. Pass each message once. To
+steer it, add `instructions="Only save food preferences."`.
 
 The quote shows that the user said those words, not that the model understood them. Text
 pasted without quotation marks looks like the user's own, so leave out documents and web
-pages. Try your own model on your own conversations first: a small local one (Qwen3 4B)
-got most of our 24 examples right, but missed some facts and put one end a day early.
+pages.
+
+How much `learn` finds depends on the model. In 24 made-up chats with 104 facts,
+gpt-oss-20b found 95, and the smaller Qwen3 4B found 66. The small one often wrote facts
+from other languages in English, and once got a city wrong. Larger hosted models were not
+tried. You can [measure your own model](https://github.com/academy51/memorbit/blob/main/benchmarks/README.md#learning-benchmark)
+on the same chats.
 
 ### Merge duplicates
 
@@ -281,16 +288,23 @@ trip = memory.add("In Paris for work", user_id="sam", expires_at=next_week)
 memory.update(trip.id, user_id="sam", expires_at=None)  # it lasts after all
 ```
 
-From that moment on, searches and lists leave the memory out. It is still in your
-database, though. This deletes expired memories of all users for good, with their history:
+From that moment on, searches and lists leave the memory out. Soon after, it is deleted
+for good, with its history. The first call to a `Memory` that adds, updates, searches,
+lists or learns does that, and then one such call an hour, for all users. That call takes
+a little longer. A memory without `expires_at` never expires.
+
+To keep expired memories for a while, in case an end was wrong, or until you say so:
 
 ```python
-memory.forget_expired()  # returns how many
+memory = Memory(store, keep_expired=timedelta(days=30))  # hidden, but not deleted yet
+memory = Memory(store, keep_expired=None)                # only forget_expired deletes them
+memory.forget_expired()                                  # deletes them now, returns how many
 ```
 
-Nothing calls it for you, so run it regularly, for example once a day. Until then
-`history` and `forget` still work with the memory's id, and `forget_user` deletes it with
-the rest. A memory without `expires_at` never expires.
+Until a memory is deleted, `history` and `forget` still work with its id. If deleting
+fails, for example because the database user may not delete, the call that tried it still
+succeeds. `forget_expired` raises the error, so call it once to check. An app that is not
+running deletes nothing.
 <!-- --8<-- [end:expiry] -->
 
 ## Use it from async code
@@ -420,6 +434,9 @@ agent = FunctionAgent(llm=llm, tools=block.tools())
 await agent.run(text, memory=ChatMemory.from_defaults(memory_blocks=[block]))
 ```
 
+LlamaIndex puts the memories in a second system message. Some models, such as gpt-oss,
+ignore all but the first. For those, add `insert_method="user"` to `from_defaults`.
+
 **Microsoft Agent Framework.** The provider recalls memories and adds the tools.
 
 ```python
@@ -454,7 +471,9 @@ OpenAI Agents SDK, Pydantic AI and Agno, and the frameworks above, all turned th
 into tools correctly in December 2026. Some want them wrapped first, such as
 `function_tool(mine.save_memory)`.
 
-All of this was tested with scripted stand-ins for the model, not with a live one.
+Each framework above, except A2A, was also tried with a live model: gpt-oss-20b, a small
+one. It saved and recalled facts through each. When a fact changed or should be forgotten, it sometimes
+said so without calling the tool, so test that with your own model.
 <!-- --8<-- [end:frameworks] -->
 
 ## Use it with coding agents
@@ -892,9 +911,8 @@ It needs the feature `local-embedder`, which is on by default.
 - The balance between word and meaning scores is a starting guess, not tuned. See
   [how well search does](https://github.com/academy51/memorbit/blob/main/docs/quality.md)
   on a public benchmark.
-- `learn` depends on your model, and was tried with only one, on a few short
-  conversations. Its check for secrets knows English words and common key formats.
-- Nothing deletes expired memories until you call `forget_expired`.
+- `learn` depends on your model. It was measured with two small ones, on 44 short made-up
+  chats, and neither found everything. Its check for secrets knows English words and common key formats.
 - A search as of a past date can't find what was forgotten, has expired, or was removed by
   `merge_duplicates` since. With 10,000 memories, 100 of them changed since, it took about
   as long as a search of the present, and up to four times as long in SQLite (17 ms). If

@@ -125,6 +125,13 @@ export interface MemoryOptions {
    * can hold more personal data than facts do.
    */
   keepSources?: boolean | undefined;
+  /**
+   * How long expired memories stay in the database, hidden, in milliseconds. 0 by
+   * default. The first call and then one call an hour also delete, for every user,
+   * what expired longer ago than that. If that fails, the call itself still succeeds.
+   * With null they stay until you call {@link Memory.forgetExpired}.
+   */
+  keepExpired?: number | null | undefined;
   /** How many calls may run at once. The others wait. 16 by default. */
   maxThreads?: number | undefined;
 }
@@ -139,8 +146,8 @@ export interface AddOptions extends Scope {
    */
   id?: string | undefined;
   /**
-   * From then on the memory is no longer found, but it stays in storage until you
-   * call {@link Memory.forgetExpired}.
+   * From then on the memory is no longer found, and it is deleted soon after, as
+   * {@link MemoryOptions.keepExpired} says.
    */
   expiresAt?: Date | null | undefined;
 }
@@ -325,7 +332,7 @@ export class Memory {
   readonly #native: NativeMemory;
 
   constructor(options: MemoryOptions = {}) {
-    const { store = new InMemoryStore(), embedder, model, keepSources = false } = options;
+    const { store = new InMemoryStore(), embedder, model, keepSources = false, keepExpired = 0 } = options;
     const connection = connectionOf(store);
     const isLocal = embedder === "local";
     if (typeof embedder === "string" && !isLocal) {
@@ -348,9 +355,21 @@ export class Memory {
         }
         return answer;
       });
+    if (keepExpired !== null && !(typeof keepExpired === "number" && keepExpired >= 0)) {
+      throw new InvalidError("keepExpired must be null, or milliseconds that are not negative");
+    }
     const maxThreads = count("maxThreads", options.maxThreads ?? 16);
     this.#store = store;
-    this.#native = new native.Memory(connection, keepSources, maxThreads, embed, isLocal, options.embeddingModel, ask);
+    this.#native = new native.Memory(
+      connection,
+      keepSources,
+      keepExpired,
+      maxThreads,
+      embed,
+      isLocal,
+      options.embeddingModel,
+      ask,
+    );
   }
 
   /** Stores a memory. Without agentId, all of the user's agents share it. */
@@ -370,10 +389,10 @@ export class Memory {
    * with the role "user" count as said by the user. The others help the model
    * understand them.
    *
-   * The model is asked once for facts, and once more to compare them with what is
-   * saved. A fact is saved only if the user's own words back it. One that is known
-   * is skipped. One that makes a memory out of date updates that memory, and the old
-   * text stays in its history. Nothing is deleted.
+   * The model is asked for facts, a second time if it finds none, and then to
+   * compare them with what is saved. A fact is saved only if the user's own words
+   * back it. One that is known is skipped. One that makes a memory out of date
+   * updates that memory, and the old text stays in its history. Nothing is deleted.
    *
    * With an agentId, new facts belong to that agent, and memories shared by all the
    * user's agents are read but not changed. A fact that is only true for a time,
@@ -501,8 +520,9 @@ export class Memory {
   }
 
   /**
-   * Permanently deletes every user's expired memories with their history, and
-   * returns how many there were. Nothing calls it for you, so run it regularly.
+   * Permanently deletes every user's expired memories with their history now, and
+   * returns how many there were. Other calls do this too, once an hour, unless
+   * {@link MemoryOptions.keepExpired} says otherwise.
    */
   async forgetExpired(): Promise<number> {
     return call(() => this.#native.forgetExpired());
@@ -718,6 +738,7 @@ interface Native {
   Memory: new (
     store: NativeStore,
     keepSources: boolean,
+    keepExpired: number | null,
     maxThreads: number,
     embedder: ((text: string) => Promise<Float32Array>) | undefined,
     localEmbedder: boolean,

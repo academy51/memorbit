@@ -501,6 +501,25 @@ def test_an_expired_memory_is_hidden_until_it_is_deleted(memory):
     assert memory.recent(user_id="u1") == [kept]
 
 
+def test_expired_memories_are_deleted_without_asking(store):
+    first = Memory(store)
+    kept = first.add("pizza on Fridays", user_id="u1", expires_at=soon(days=1))
+    trip = first.add("pizza in Naples", user_id="u1", expires_at=soon(seconds=1))
+    sleep(1.1)
+    for keep in (None, timedelta(days=1)):
+        assert Memory(store, keep_expired=keep).recent(user_id="u1") == [kept]
+        assert first.history(trip.id, user_id="u1") == [trip]
+    # Any user's call does it, but one memory does it only once an hour.
+    second = Memory(store)
+    assert second.search("pizza", user_id="u2") == []
+    assert first.history(trip.id, user_id="u1") == []
+    late = first.add("pizza in Rome", user_id="u1", expires_at=soon(seconds=1))
+    sleep(1.1)
+    assert second.recent(user_id="u1") == [kept]
+    assert second.history(late.id, user_id="u1") == [late]
+    assert second.forget_expired() == 1
+
+
 def test_an_expiry_can_be_moved_and_cleared(memory):
     end = soon(days=1).astimezone(timezone(timedelta(hours=5, minutes=30)))
     added = memory.add("on holiday", user_id="u1", expires_at=end)

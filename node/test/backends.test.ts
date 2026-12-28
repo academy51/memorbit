@@ -192,6 +192,18 @@ for (const [name, open] of Object.entries(backends)) {
       assert.deepEqual(await memory.history(trip.id, sam), []);
     });
 
+    test("expired memories are deleted without asking", async () => {
+      const sam = user();
+      const trip = await memory.add("In Paris", { ...sam, expiresAt: new Date(Date.now() + 700) });
+      await sleep(750);
+      for (const keepExpired of [null, 60_000, Infinity]) {
+        assert.deepEqual(await new Memory({ store, keepExpired }).recent(sam), []);
+        assert.equal((await memory.history(trip.id, sam)).length, 1);
+      }
+      assert.deepEqual(await new Memory({ store }).recent(sam), []);
+      assert.deepEqual(await memory.history(trip.id, sam), []);
+    });
+
     test("your own id is used and never overwrites", async () => {
       const [sam, eve] = [user(), user()];
       const id = randomUUID();

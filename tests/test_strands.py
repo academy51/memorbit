@@ -71,7 +71,8 @@ def test_the_agent_can_forget_what_it_found():
         ("search_memory", '{"query": "dog"}'), ("forget_memory", f'{{"memory_id": "{id}"}}'), "Done."
     )
     agent(model, memory)("Forget my dog")
-    assert id in model.seen[1]
+    # Before the first answer too, so that it need not search again.
+    assert id in model.seen[0] and id in model.seen[1]
     assert memory.recent(user_id="sam") == []
 
 

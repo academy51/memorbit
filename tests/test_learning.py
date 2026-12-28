@@ -143,7 +143,7 @@ def test_facts_that_end_expire_after_their_last_day(store):
             until(friday, "Is in Paris", "in Paris until Friday"),
             until(None, "Likes trains", "I like trains"),
             until(date(2020, 1, 1), "Has been to Rome", "was in Rome"),
-            until("Friday", "Is tired", "tired"),
+            until("soon", "Is tired", "tired"),
             until("2099-02-30", "Has a guest", "a guest"),
         ]
     }
@@ -154,6 +154,24 @@ def test_facts_that_end_expire_after_their_last_day(store):
     assert [r.expires_at for r in learned.added] == [noon_after, None, None, march]
     assert learned.skipped == [Skipped("Is tired", "unclear")]
     assert memory.recent(**SAM) == learned.added[::-1]
+
+
+def test_a_last_day_can_be_a_day_of_the_week():
+    today = datetime.now(timezone.utc).date()
+    days = [today + timedelta(days=n) for n in range(7)]
+    answer = {"facts": [until(f"{day:%A}", f"Away until {day:%A}", "away") for day in days]}
+    learned = Memory(model=ScriptedModel(answer)).learn("I'm away", **SAM)
+    ends = [datetime.combine(day + timedelta(days=1), time(12), timezone.utc) for day in days]
+    assert [r.expires_at for r in learned.added] == ends
+
+
+def test_facts_are_saved_even_if_the_answer_has_a_bracket_wrong():
+    good = json.dumps(facts(("Likes tea", "I like tea"), ("Is rich", "I am rich")))
+    learned = Memory(model=lambda prompt: good[:-1]).learn("I like tea", **SAM)
+    assert texts(learned.added) == ["Likes tea"]
+    assert learned.skipped == [Skipped("Is rich", "not_said_by_user")]
+    with pytest.raises(ModelError, match="JSON"):  # This one was cut off.
+        Memory(model=lambda prompt: good[:-20]).learn("I like tea", **SAM)
 
 
 def test_a_passing_fact_never_replaces_a_lasting_one(store):
@@ -203,8 +221,17 @@ def test_the_model_is_not_asked_when_the_user_said_nothing():
         assert (learned.added, learned.updated, learned.skipped) == ([], [], [])
 
 
+def test_the_model_looks_twice_before_nothing_is_saved():
+    model = ScriptedModel(facts(), facts(("Likes tea", "I like tea")), facts(), facts())
+    memory = Memory(model=model)
+    assert texts(memory.learn("I like tea", **SAM).added) == ["Likes tea"]
+    learned = memory.learn("Hi", **SAM)
+    assert (learned.added, learned.updated, learned.skipped) == ([], [], [])
+    assert len(model.prompts) == 4
+
+
 def test_instructions_reach_the_model():
-    model = ScriptedModel(facts())
+    model = ScriptedModel(facts(), facts())
     Memory(model=model).learn("Hi", **SAM, instructions="Only save food preferences.")
     assert "Only save food preferences." in model.prompts[0]
 

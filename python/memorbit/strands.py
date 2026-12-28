@@ -60,8 +60,12 @@ class MemorbitMemoryStore:
             agent_id=self._agent_id,
             limit=limit,
         )
+        # Strands shows the model only the content, and correcting a memory takes its id.
         return [
-            MemoryEntry(content=r.record.text, metadata={"id": r.record.id, "score": r.score})
+            MemoryEntry(
+                content=f"[{r.record.id}] {r.record.text}",
+                metadata={"id": r.record.id, "score": r.score},
+            )
             for r in found
         ]
 

@@ -78,13 +78,17 @@ the model, decides:
 - Is it already known, or does it make a memory out of date? The model compares, and an
   outdated memory gets a new version. `learn` never deletes.
 
+Two repairs keep facts from getting lost. If the model finds nothing at all, it is asked to look
+again, because models sometimes overlook a whole conversation. If its answer has a bracket too
+many or too few, the facts in it are still read. An answer that was cut off is an error.
+
 What was dropped, and why, comes back to you in `skipped`.
 
 ## How users are kept apart
 
 - Every call needs a `user_id`, also those that name a memory by its id. There is no call that
-  reads across users. `forget_expired` is the only one that touches several, and it returns a
-  number.
+  reads across users. Only deleting what has expired touches several, and it returns
+  no more than a number.
 - A memory that belongs to someone else behaves exactly like one that doesn't exist.
 - The same tests for this run on every database.
 - The framework connections take the user from your code. The model never sees or picks it.

@@ -5,7 +5,7 @@ import functools
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextvars import ContextVar, copy_context
-from datetime import datetime
+from datetime import datetime, timedelta
 from inspect import isawaitable
 from types import EllipsisType
 from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeVar, cast
@@ -44,6 +44,7 @@ class AsyncMemory:
         embedding_model: str | None = None,
         model: Callable[[str], str | Awaitable[str]] | None = None,
         keep_sources: bool = False,
+        keep_expired: timedelta | None = timedelta(0),
         max_threads: int = 16,
     ) -> None:
         self._memory = Memory(
@@ -52,6 +53,7 @@ class AsyncMemory:
             embedding_model=embedding_model,
             model=_blocking(model) if model else None,
             keep_sources=keep_sources,
+            keep_expired=keep_expired,
         )
         # Not asyncio's shared threads: an async embedder may need one of those,
         # for example to look up a host name, while every one waits for it.

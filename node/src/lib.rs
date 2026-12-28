@@ -157,16 +157,23 @@ pub struct JsMemory {
 #[napi]
 impl JsMemory {
     #[napi(constructor)]
+    #[allow(clippy::too_many_arguments)] // They are named options in JavaScript.
     pub fn new(
         store: &JsStore,
         keep_sources: bool,
+        keep_expired: Option<f64>,
         max_threads: u32,
         embedder: Option<Callback<Float32Array>>,
         local_embedder: bool,
         embedding_model: Option<String>,
         model: Option<Callback<String>>,
     ) -> Self {
-        let mut inner = core::Memory::new(Arc::new(store.0.clone())).keep_sources(keep_sources);
+        // More milliseconds than a number can count is as good as forever.
+        let keep_expired =
+            keep_expired.and_then(|time| chrono::TimeDelta::try_milliseconds(time as i64));
+        let mut inner = core::Memory::new(Arc::new(store.0.clone()))
+            .keep_sources(keep_sources)
+            .keep_expired(keep_expired);
         if local_embedder {
             inner = inner.with_local_embedder();
         }

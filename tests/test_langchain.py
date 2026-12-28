@@ -108,7 +108,7 @@ def test_memories_are_looked_up_once_per_run():
     lookups.clear()
     model = ScriptedModel(answers=[call("forget_memory", memory_id="made-up"), "Done."])
     say(agent(model, memory), "Hello dog")
-    assert lookups == ["Hello dog"]
+    assert lookups.count("Hello dog") == 1
 
 
 def test_checkpoints_and_results_hold_no_memories():

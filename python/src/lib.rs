@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ::memorbit as core;
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use core::stores::{
     ClosableStore, MongoOptions, MySqlOptions, PostgresOptions, RedisOptions, SqliteStore,
 };
@@ -171,7 +171,10 @@ struct Memory {
 #[allow(clippy::too_many_arguments)] // They are keyword arguments in Python.
 impl Memory {
     #[new]
-    #[pyo3(signature = (store=None, *, embedder=None, embedding_model=None, model=None, keep_sources=false))]
+    #[pyo3(signature = (
+        store=None, *, embedder=None, embedding_model=None, model=None, keep_sources=false,
+        keep_expired=Some(TimeDelta::zero())
+    ))]
     fn new(
         py: Python<'_>,
         store: Option<Bound<'_, PyAny>>,
@@ -179,7 +182,11 @@ impl Memory {
         embedding_model: Option<String>,
         model: Option<Py<PyAny>>,
         keep_sources: bool,
+        keep_expired: Option<TimeDelta>,
     ) -> PyResult<Self> {
+        if keep_expired.is_some_and(|time| time < TimeDelta::zero()) {
+            return Err(PyValueError::new_err("keep_expired must not be negative"));
+        }
         let mut custom = None;
         let store = match store {
             None => ClosableStore::new(core::stores::InMemoryStore::default()),
@@ -192,7 +199,9 @@ impl Memory {
                 }
             },
         };
-        let mut inner = core::Memory::new(Arc::new(store.clone())).keep_sources(keep_sources);
+        let mut inner = core::Memory::new(Arc::new(store.clone()))
+            .keep_sources(keep_sources)
+            .keep_expired(keep_expired);
         let local = match &embedder {
             None => None,
             Some(embedder) => embedder.extract::<String>(py).ok(),

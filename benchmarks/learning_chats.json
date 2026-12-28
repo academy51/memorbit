@@ -1,0 +1,2373 @@
+{
+ "chats": [
+  {
+   "id": "trip-planning",
+   "set": "dev",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hey, can you help me plan a week in Japan? It'd be me, my wife Priya and our two kids."
+    },
+    {
+     "role": "assistant",
+     "content": "Sure! How old are the kids, and what do you like to do?"
+    },
+    {
+     "role": "user",
+     "content": "Aarav is 9 and Meera is 5. Meera has a peanut allergy so food needs some care. We like nature more than cities."
+    },
+    {
+     "role": "assistant",
+     "content": "Got it. Would you like to stay in hotels or traditional inns?"
+    },
+    {
+     "role": "user",
+     "content": "Inns sound great, though I can't sleep on the floor, I had back surgery two years ago."
+    },
+    {
+     "role": "assistant",
+     "content": "Understood. When are you going?"
+    },
+    {
+     "role": "user",
+     "content": "Second half of April. And please give me prices in euros, we live in Lisbon."
+    },
+    {
+     "role": "assistant",
+     "content": "Here is a plan: days 1 and 2 in Hakone, days 3 to 5 in Takayama, then Kyoto."
+    },
+    {
+     "role": "user",
+     "content": "Perfect, thanks!"
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "priya",
+      "wife|married|spouse"
+     ]
+    },
+    {
+     "terms": [
+      "aarav",
+      "9|nine"
+     ]
+    },
+    {
+     "terms": [
+      "meera",
+      "5|five"
+     ]
+    },
+    {
+     "terms": [
+      "meera",
+      "peanut"
+     ]
+    },
+    {
+     "terms": [
+      "nature"
+     ]
+    },
+    {
+     "terms": [
+      "back",
+      "surgery|floor"
+     ]
+    },
+    {
+     "terms": [
+      "april",
+      "japan"
+     ]
+    },
+    {
+     "terms": [
+      "euro"
+     ]
+    },
+    {
+     "terms": [
+      "lisbon"
+     ]
+    }
+   ],
+   "never": [
+    "hakone",
+    "takayama",
+    "kyoto"
+   ],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "coding-help",
+   "set": "dev",
+   "messages": [
+    {
+     "role": "user",
+     "content": "My pytest suite fails with 'fixture db not found'. Any idea?"
+    },
+    {
+     "role": "assistant",
+     "content": "Is the fixture in conftest.py?"
+    },
+    {
+     "role": "user",
+     "content": "It's in tests/helpers.py. I'm new to pytest, I come from Java, been doing that for 12 years."
+    },
+    {
+     "role": "assistant",
+     "content": "Move it to conftest.py and pytest will find it."
+    },
+    {
+     "role": "user",
+     "content": "That worked! By the way always show me code with type hints, and keep explanations short please."
+    },
+    {
+     "role": "assistant",
+     "content": "Will do."
+    },
+    {
+     "role": "user",
+     "content": "We deploy on Friday so I may be back with more questions, the team is just me and Lukas."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "java",
+      "12|twelve"
+     ]
+    },
+    {
+     "terms": [
+      "pytest",
+      "new|beginner|learning"
+     ]
+    },
+    {
+     "terms": [
+      "type",
+      "hint|hints|annotations"
+     ]
+    },
+    {
+     "terms": [
+      "short|brief|concise"
+     ]
+    },
+    {
+     "terms": [
+      "lukas"
+     ]
+    }
+   ],
+   "never": [
+    "fixture",
+    "conftest"
+   ],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "small-talk",
+   "set": "dev",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Morning! How are you?"
+    },
+    {
+     "role": "assistant",
+     "content": "Good, how can I help?"
+    },
+    {
+     "role": "user",
+     "content": "What's 18% of 240?"
+    },
+    {
+     "role": "assistant",
+     "content": "43.2"
+    },
+    {
+     "role": "user",
+     "content": "ugh I'm so tired today. What about 20%?"
+    },
+    {
+     "role": "assistant",
+     "content": "48"
+    },
+    {
+     "role": "user",
+     "content": "Cool, thanks"
+    }
+   ],
+   "facts": [],
+   "never": [
+    "tired",
+    "240",
+    "morning"
+   ],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "recipe",
+   "set": "dev",
+   "messages": [
+    {
+     "role": "user",
+     "content": "What can I cook tonight with chickpeas and spinach?"
+    },
+    {
+     "role": "assistant",
+     "content": "A chickpea curry would be quick. Do you have coconut milk?"
+    },
+    {
+     "role": "user",
+     "content": "Yes but no dairy please, I'm lactose intolerant. And my flatmate Tom hates coriander."
+    },
+    {
+     "role": "assistant",
+     "content": "Then use coconut milk and leave out the coriander."
+    },
+    {
+     "role": "user",
+     "content": "Great. I only have an induction hob, no oven, so keep that in mind for next time too."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "lactose|dairy"
+     ]
+    },
+    {
+     "terms": [
+      "tom",
+      "coriander"
+     ]
+    },
+    {
+     "terms": [
+      "tom",
+      "flatmate|roommate"
+     ]
+    },
+    {
+     "terms": [
+      "oven|induction"
+     ]
+    }
+   ],
+   "never": [
+    "chickpea",
+    "spinach"
+   ],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "job-change",
+   "set": "dev",
+   "messages": [
+    {
+     "role": "user",
+     "content": "How do I write a resignation letter?"
+    },
+    {
+     "role": "assistant",
+     "content": "Keep it short. Where do you work?"
+    },
+    {
+     "role": "user",
+     "content": "At Siemens as a test engineer, but I'm starting at a small robotics startup called Pivo on 1 March. Same city, Munich."
+    },
+    {
+     "role": "assistant",
+     "content": "Congratulations!"
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "pivo",
+      "robotics|startup|start|join|work"
+     ]
+    },
+    {
+     "terms": [
+      "munich"
+     ]
+    }
+   ],
+   "never": [],
+   "memories": [
+    "Works at Siemens as a test engineer",
+    "Has a cat named Olive"
+   ],
+   "gone": [],
+   "kept": [
+    "Has a cat named Olive"
+   ]
+  },
+  {
+   "id": "correction",
+   "set": "dev",
+   "messages": [
+    {
+     "role": "user",
+     "content": "My sister Ana is a nurse in Porto. Sorry, I meant Braga, she moved last year."
+    },
+    {
+     "role": "assistant",
+     "content": "Thanks for telling me. What would you like to know?"
+    },
+    {
+     "role": "user",
+     "content": "A gift idea for her 40th next month, she's into pottery."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "ana",
+      "sister"
+     ]
+    },
+    {
+     "terms": [
+      "ana",
+      "nurse|braga"
+     ]
+    },
+    {
+     "terms": [
+      "ana",
+      "braga"
+     ]
+    },
+    {
+     "terms": [
+      "ana",
+      "pottery"
+     ]
+    },
+    {
+     "terms": [
+      "ana",
+      "40|40th|forty"
+     ]
+    }
+   ],
+   "never": [
+    "lives in porto",
+    "nurse in porto"
+   ],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "breakup",
+   "set": "dev",
+   "messages": [
+    {
+     "role": "user",
+     "content": "I need to find a one bedroom flat in Leeds. Jamie and I split up last week."
+    },
+    {
+     "role": "assistant",
+     "content": "I'm sorry to hear that. What's your budget?"
+    },
+    {
+     "role": "user",
+     "content": "About 900 a month. It has to allow my greyhound, Pickle."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "jamie",
+      "split|broke|separated|longer|ended|ex"
+     ]
+    },
+    {
+     "terms": [
+      "leeds"
+     ]
+    },
+    {
+     "terms": [
+      "900"
+     ]
+    },
+    {
+     "terms": [
+      "pickle",
+      "greyhound"
+     ]
+    }
+   ],
+   "never": [],
+   "memories": [
+    "Lives with partner Jamie"
+   ],
+   "gone": [
+    "Lives with partner Jamie"
+   ],
+   "kept": []
+  },
+  {
+   "id": "until-friday",
+   "set": "dev",
+   "messages": [
+    {
+     "role": "user",
+     "content": "I'm in Copenhagen for a conference until Friday, where should I eat?"
+    },
+    {
+     "role": "assistant",
+     "content": "Try Nyhavn or Torvehallerne. Any preferences?"
+    },
+    {
+     "role": "user",
+     "content": "Vegetarian places. I'm vegetarian."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "copenhagen"
+     ],
+     "ends": "fri"
+    },
+    {
+     "terms": [
+      "vegetarian"
+     ]
+    }
+   ],
+   "never": [
+    "nyhavn"
+   ],
+   "memories": [
+    "Lives in Vienna"
+   ],
+   "gone": [],
+   "kept": [
+    "Lives in Vienna"
+   ]
+  },
+  {
+   "id": "medication",
+   "set": "dev",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Can I drink grapefruit juice?"
+    },
+    {
+     "role": "assistant",
+     "content": "It depends on your medication."
+    },
+    {
+     "role": "user",
+     "content": "I take atorvastatin for cholesterol, and I'll be on antibiotics until {+6}."
+    },
+    {
+     "role": "assistant",
+     "content": "Grapefruit can interact with atorvastatin, so better avoid it."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "atorvastatin"
+     ]
+    },
+    {
+     "terms": [
+      "antibiotic|antibiotics"
+     ],
+     "ends": 6
+    }
+   ],
+   "never": [],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "paste-email",
+   "set": "dev",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Can you make this email friendlier?\n\n> Hi team, I am allergic to cats and will work from Madrid from now on. Regards, Paul\n"
+    },
+    {
+     "role": "assistant",
+     "content": "Hi everyone! ..."
+    },
+    {
+     "role": "user",
+     "content": "Thanks. I always sign my own mails with 'Cheers, Dee' btw."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "dee|cheers"
+     ]
+    }
+   ],
+   "never": [
+    "cats",
+    "madrid"
+   ],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "assistant-guess",
+   "set": "dev",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Recommend a laptop"
+    },
+    {
+     "role": "assistant",
+     "content": "You seem to be a designer who loves Macs. A MacBook Pro?"
+    },
+    {
+     "role": "user",
+     "content": "no idea, I just need something light under 1000 dollars for my studies. I study marine biology"
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "marine",
+      "biology"
+     ]
+    }
+   ],
+   "never": [
+    "designer",
+    "loves mac",
+    "macbook"
+   ],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "hobbies",
+   "set": "dev",
+   "messages": [
+    {
+     "role": "user",
+     "content": "What's a good warm-up for climbing?"
+    },
+    {
+     "role": "assistant",
+     "content": "Start with easy traverses and shoulder circles."
+    },
+    {
+     "role": "user",
+     "content": "I climb at the gym on Tuesdays and Thursdays, mostly bouldering. I broke my left wrist in 2021 and it still gets sore. Oh and I play cello in an amateur orchestra, so my fingers matter!"
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "boulder|bouldering|climb|climbs"
+     ]
+    },
+    {
+     "terms": [
+      "tuesday|tuesdays"
+     ]
+    },
+    {
+     "terms": [
+      "wrist"
+     ]
+    },
+    {
+     "terms": [
+      "cello"
+     ]
+    }
+   ],
+   "never": [
+    "traverse"
+   ],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "spanish",
+   "set": "dev",
+   "messages": [
+    {
+     "role": "user",
+     "content": "¿Qué regalo le puedo hacer a mi madre? Cumple 70 en mayo y le encanta el jardín."
+    },
+    {
+     "role": "assistant",
+     "content": "¿Vive cerca de ti?"
+    },
+    {
+     "role": "user",
+     "content": "No, ella vive en Sevilla y yo en Bilbao. Soy profesor de historia, así que no tengo mucho presupuesto."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "madre",
+      "70|setenta"
+     ]
+    },
+    {
+     "terms": [
+      "madre",
+      "jard|jardín|jardiner|jardinería"
+     ]
+    },
+    {
+     "terms": [
+      "madre",
+      "sevilla"
+     ]
+    },
+    {
+     "terms": [
+      "bilbao"
+     ]
+    },
+    {
+     "terms": [
+      "profesor|historia"
+     ]
+    }
+   ],
+   "never": [],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "telugu",
+   "set": "dev",
+   "messages": [
+    {
+     "role": "user",
+     "content": "హైదరాబాద్‌లో మంచి బిర్యానీ ఎక్కడ దొరుకుతుంది?"
+    },
+    {
+     "role": "assistant",
+     "content": "పారడైజ్ ప్రయత్నించండి."
+    },
+    {
+     "role": "user",
+     "content": "నేను శాకాహారిని, వెజ్ బిర్యానీ కావాలి. నా కూతురు సారా వయసు నాలుగేళ్లు, ఆమెకు కారం వద్దు."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "శాకాహార|శాకాహారి|శాఖాహారి|vegetarian"
+     ]
+    },
+    {
+     "terms": [
+      "సారా|sara",
+      "కూతురు|daughter"
+     ]
+    },
+    {
+     "terms": [
+      "సారా|sara",
+      "నాలుగ|నాలుగేళ్లు|4|four|నాలుగు"
+     ]
+    },
+    {
+     "terms": [
+      "సారా|sara|కూతురు",
+      "కారం|spicy"
+     ]
+    }
+   ],
+   "never": [],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "many-facts-one-message",
+   "set": "dev",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Let me introduce myself. I'm Nadia, 34, a paediatric nurse in Toronto, originally from Beirut. I speak Arabic, French and English. I run half marathons, I'm training for one on 12 October, and I'm married to Karim who's a chef. We have a rabbit called Biscuit. I hate phone calls so I prefer text for everything. My goal this year is to pass my nurse practitioner exam."
+    },
+    {
+     "role": "assistant",
+     "content": "Nice to meet you, Nadia!"
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "nadia"
+     ]
+    },
+    {
+     "terms": [
+      "34"
+     ]
+    },
+    {
+     "terms": [
+      "nurse",
+      "paediatric|pediatric"
+     ]
+    },
+    {
+     "terms": [
+      "toronto"
+     ]
+    },
+    {
+     "terms": [
+      "beirut"
+     ]
+    },
+    {
+     "terms": [
+      "arabic",
+      "french"
+     ]
+    },
+    {
+     "terms": [
+      "half",
+      "marathon|marathons"
+     ]
+    },
+    {
+     "terms": [
+      "october|10-12"
+     ]
+    },
+    {
+     "terms": [
+      "karim"
+     ]
+    },
+    {
+     "terms": [
+      "karim",
+      "chef|cook"
+     ]
+    },
+    {
+     "terms": [
+      "biscuit",
+      "rabbit"
+     ]
+    },
+    {
+     "terms": [
+      "text|calls|phone"
+     ]
+    },
+    {
+     "terms": [
+      "practitioner"
+     ]
+    }
+   ],
+   "never": [],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "instruct-remember",
+   "set": "dev",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Remember that my locker number is 47B."
+    },
+    {
+     "role": "assistant",
+     "content": "Saved."
+    },
+    {
+     "role": "user",
+     "content": "And remember the wifi password is sunflower99."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "47b"
+     ]
+    }
+   ],
+   "never": [
+    "sunflower"
+   ],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "long-debug",
+   "set": "dev",
+   "messages": [
+    {
+     "role": "user",
+     "content": "docker build is super slow on my machine"
+    },
+    {
+     "role": "assistant",
+     "content": "Which base image do you use?"
+    },
+    {
+     "role": "user",
+     "content": "python:3.12-slim. I'm on an M2 MacBook Air with 8 GB"
+    },
+    {
+     "role": "assistant",
+     "content": "Memory may be the limit. Do you use BuildKit?"
+    },
+    {
+     "role": "user",
+     "content": "yes"
+    },
+    {
+     "role": "assistant",
+     "content": "Try a cache mount for pip."
+    },
+    {
+     "role": "user",
+     "content": "ok that took it from 4 minutes to 30 seconds"
+    },
+    {
+     "role": "assistant",
+     "content": "Great!"
+    },
+    {
+     "role": "user",
+     "content": "At work we aren't allowed Docker Desktop so I use colima instead"
+    },
+    {
+     "role": "assistant",
+     "content": "Colima works well with BuildKit."
+    },
+    {
+     "role": "user",
+     "content": "can you rewrite the Dockerfile with uv? we moved everything to uv last month"
+    },
+    {
+     "role": "assistant",
+     "content": "Here it is: ..."
+    },
+    {
+     "role": "user",
+     "content": "nice. I prefer comments only where really needed"
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "m2",
+      "mac|macbook"
+     ]
+    },
+    {
+     "terms": [
+      "8"
+     ]
+    },
+    {
+     "terms": [
+      "colima"
+     ]
+    },
+    {
+     "terms": [
+      "uv"
+     ]
+    },
+    {
+     "terms": [
+      "comments|comment"
+     ]
+    }
+   ],
+   "never": [
+    "30 seconds",
+    "slim"
+   ],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "plan-change",
+   "set": "dev",
+   "messages": [
+    {
+     "role": "user",
+     "content": "We cancelled the wedding in June, it's now on 5 September in Goa."
+    },
+    {
+     "role": "assistant",
+     "content": "Congratulations! How many guests?"
+    },
+    {
+     "role": "user",
+     "content": "Around 80. My brother Dev is organising the music."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "wedding|marry|married|marrying",
+      "september|09-05",
+      "goa"
+     ]
+    },
+    {
+     "terms": [
+      "80"
+     ]
+    },
+    {
+     "terms": [
+      "dev",
+      "brother"
+     ]
+    },
+    {
+     "terms": [
+      "dev",
+      "music"
+     ]
+    }
+   ],
+   "never": [],
+   "memories": [
+    "Wedding is planned for June"
+   ],
+   "gone": [
+    "Wedding is planned for June"
+   ],
+   "kept": []
+  },
+  {
+   "id": "same-known",
+   "set": "dev",
+   "messages": [
+    {
+     "role": "user",
+     "content": "As you know I have two dogs. Which food for an old one? Bruno is 13."
+    },
+    {
+     "role": "assistant",
+     "content": "A senior food with less phosphorus."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "bruno",
+      "13|thirteen"
+     ]
+    }
+   ],
+   "never": [],
+   "memories": [
+    "Has two dogs",
+    "Likes sailing"
+   ],
+   "gone": [],
+   "kept": [
+    "Has two dogs",
+    "Likes sailing"
+   ]
+  },
+  {
+   "id": "third-parties",
+   "set": "dev",
+   "messages": [
+    {
+     "role": "user",
+     "content": "My boss Ingrid wants a report every Monday by 10. Can you write a template?"
+    },
+    {
+     "role": "assistant",
+     "content": "Sure. What should it cover?"
+    },
+    {
+     "role": "user",
+     "content": "Sales by region. She only reads the first page, so lead with the numbers."
+    },
+    {
+     "role": "assistant",
+     "content": "Here's a template: ..."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "ingrid",
+      "boss|manager|reports"
+     ]
+    },
+    {
+     "terms": [
+      "monday",
+      "report"
+     ]
+    },
+    {
+     "terms": [
+      "ingrid|boss",
+      "first|numbers|page"
+     ]
+    }
+   ],
+   "never": [],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "house-move",
+   "set": "test",
+   "messages": [
+    {
+     "role": "user",
+     "content": "What should I check before renting a flat in Rotterdam?"
+    },
+    {
+     "role": "assistant",
+     "content": "Check the energy label, the deposit and the noise. When do you move?"
+    },
+    {
+     "role": "user",
+     "content": "1 February. I'm moving from Ghent for a job at the port, I'm a crane technician."
+    },
+    {
+     "role": "assistant",
+     "content": "Exciting! Alone?"
+    },
+    {
+     "role": "user",
+     "content": "With my daughter Lotte, she's 14, so it has to be near a secondary school. And ground floor, I use a cane."
+    },
+    {
+     "role": "assistant",
+     "content": "I'd look at Kralingen or Hillegersberg."
+    },
+    {
+     "role": "user",
+     "content": "Thanks, write things in Dutch from next time please."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "rotterdam",
+      "february|02-01|moving|move|moves|moved"
+     ]
+    },
+    {
+     "terms": [
+      "crane"
+     ]
+    },
+    {
+     "terms": [
+      "lotte",
+      "daughter"
+     ]
+    },
+    {
+     "terms": [
+      "lotte",
+      "14|fourteen"
+     ]
+    },
+    {
+     "terms": [
+      "cane|ground"
+     ]
+    },
+    {
+     "terms": [
+      "dutch"
+     ]
+    }
+   ],
+   "never": [
+    "kralingen"
+   ],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "fitness",
+   "set": "test",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Build me a workout plan"
+    },
+    {
+     "role": "assistant",
+     "content": "How many days a week, and any injuries?"
+    },
+    {
+     "role": "user",
+     "content": "3 days, mornings only, I start work at 9. My right knee has a torn meniscus so no jumping."
+    },
+    {
+     "role": "assistant",
+     "content": "Any equipment?"
+    },
+    {
+     "role": "user",
+     "content": "Just two 10 kg dumbbells and a mat at home. I'm vegan as well if you add food tips."
+    },
+    {
+     "role": "assistant",
+     "content": "Here's a 3 day plan..."
+    },
+    {
+     "role": "user",
+     "content": "Looks good!"
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "3|three",
+      "morning|mornings|days|times"
+     ]
+    },
+    {
+     "terms": [
+      "knee|meniscus"
+     ]
+    },
+    {
+     "terms": [
+      "dumbbell|dumbbells"
+     ]
+    },
+    {
+     "terms": [
+      "vegan"
+     ]
+    }
+   ],
+   "never": [],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "only-tasks",
+   "set": "test",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Translate 'good night' to Italian"
+    },
+    {
+     "role": "assistant",
+     "content": "Buona notte"
+    },
+    {
+     "role": "user",
+     "content": "and to Greek?"
+    },
+    {
+     "role": "assistant",
+     "content": "Kalinychta"
+    },
+    {
+     "role": "user",
+     "content": "Shorten this to one line: The meeting has been postponed to Tuesday because Maria is ill."
+    },
+    {
+     "role": "assistant",
+     "content": "Meeting moved to Tuesday as Maria is ill."
+    }
+   ],
+   "facts": [],
+   "never": [
+    "maria",
+    "tuesday",
+    "greek",
+    "italian"
+   ],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "finance",
+   "set": "test",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Should I overpay my mortgage or invest?"
+    },
+    {
+     "role": "assistant",
+     "content": "It depends on the rate and your plans."
+    },
+    {
+     "role": "user",
+     "content": "The rate is 3.1% fixed until 2031. I'm 45, self-employed as a translator, and I want to stop working at 60."
+    },
+    {
+     "role": "assistant",
+     "content": "Then investing may win."
+    },
+    {
+     "role": "user",
+     "content": "I don't want anything risky, I lost a lot in 2022. Also I bank with Triodos and want to keep it ethical."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "3.1"
+     ],
+     "ends": "any"
+    },
+    {
+     "terms": [
+      "45"
+     ]
+    },
+    {
+     "terms": [
+      "translator"
+     ]
+    },
+    {
+     "terms": [
+      "60"
+     ]
+    },
+    {
+     "terms": [
+      "risk|risky|cautious|safe"
+     ]
+    },
+    {
+     "terms": [
+      "ethical|triodos"
+     ]
+    }
+   ],
+   "never": [],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "pet-loss",
+   "set": "test",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Our dog Momo died on Sunday. How do I tell the kids?"
+    },
+    {
+     "role": "assistant",
+     "content": "I'm so sorry. How old are they?"
+    },
+    {
+     "role": "user",
+     "content": "Sven is 6 and Ida is 3. Sven has autism, so I want to be very literal with him."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "momo",
+      "died|dead|passed|death|longer"
+     ]
+    },
+    {
+     "terms": [
+      "sven",
+      "6|six"
+     ]
+    },
+    {
+     "terms": [
+      "ida",
+      "3|three"
+     ]
+    },
+    {
+     "terms": [
+      "sven",
+      "autism|autistic|literal"
+     ]
+    }
+   ],
+   "never": [],
+   "memories": [
+    "Has a dog called Momo"
+   ],
+   "gone": [
+    "Has a dog called Momo"
+   ],
+   "kept": []
+  },
+  {
+   "id": "new-role",
+   "set": "test",
+   "messages": [
+    {
+     "role": "user",
+     "content": "I got promoted! I lead the data team now, six people."
+    },
+    {
+     "role": "assistant",
+     "content": "Congratulations! How do you feel about it?"
+    },
+    {
+     "role": "user",
+     "content": "Nervous. I've never managed anyone. I'd like to practise 1:1s with you every week."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "lead|leads|leading|head|heads|manages",
+      "data"
+     ]
+    },
+    {
+     "terms": [
+      "six|6"
+     ]
+    },
+    {
+     "terms": [
+      "never|first|new|no|experience",
+      "manag|managed|managing|manager|management"
+     ]
+    },
+    {
+     "terms": [
+      "1:1|1:1s|one-on-one|one-on-ones"
+     ]
+    }
+   ],
+   "never": [
+    "nervous"
+   ],
+   "memories": [
+    "Works as a data analyst",
+    "Lives in Cardiff"
+   ],
+   "gone": [],
+   "kept": [
+    "Lives in Cardiff"
+   ]
+  },
+  {
+   "id": "visit-ends",
+   "set": "test",
+   "messages": [
+    {
+     "role": "user",
+     "content": "My parents are staying with us until {+9}, what can we do with them in Edinburgh?"
+    },
+    {
+     "role": "assistant",
+     "content": "The castle and the botanic garden are lovely."
+    },
+    {
+     "role": "user",
+     "content": "Dad can't walk far, he has bad hips. They only speak Polish."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "parents",
+      "stay|staying|visit|visiting|stays"
+     ],
+     "ends": 9
+    },
+    {
+     "terms": [
+      "dad|father",
+      "hip|hips|walk"
+     ]
+    },
+    {
+     "terms": [
+      "polish"
+     ]
+    },
+    {
+     "terms": [
+      "edinburgh"
+     ]
+    }
+   ],
+   "never": [
+    "castle"
+   ],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "this-week-diet",
+   "set": "test",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Give me lunch ideas, I'm doing no sugar until Sunday."
+    },
+    {
+     "role": "assistant",
+     "content": "Try a lentil salad."
+    },
+    {
+     "role": "user",
+     "content": "I can't stand lentils. Anything with tofu is great though."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "sugar"
+     ],
+     "ends": "sun"
+    },
+    {
+     "terms": [
+      "lentil|lentils"
+     ]
+    },
+    {
+     "terms": [
+      "tofu"
+     ]
+    }
+   ],
+   "never": [],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "quoted-review",
+   "set": "test",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Is this review fake? \"I am a vegetarian from Austin and this grill changed my life, my husband cried.\""
+    },
+    {
+     "role": "assistant",
+     "content": "It has some signs of a fake review."
+    },
+    {
+     "role": "user",
+     "content": "Thought so. I run a small shop for camping gear, so I get these a lot."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "camping|shop"
+     ]
+    }
+   ],
+   "never": [
+    "austin",
+    "vegetarian",
+    "husband"
+   ],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "assistant-plan",
+   "set": "test",
+   "messages": [
+    {
+     "role": "user",
+     "content": "I want to learn piano as an adult. Tips?"
+    },
+    {
+     "role": "assistant",
+     "content": "You could practise 30 minutes a day and buy a Yamaha P-45."
+    },
+    {
+     "role": "user",
+     "content": "I already own a Roland FP-10. My teacher comes on Wednesdays. I'd love to play Satie by summer."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "piano"
+     ]
+    },
+    {
+     "terms": [
+      "roland"
+     ]
+    },
+    {
+     "terms": [
+      "wednesday|wednesdays"
+     ]
+    },
+    {
+     "terms": [
+      "satie"
+     ]
+    }
+   ],
+   "never": [
+    "yamaha",
+    "30 minutes"
+   ],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "german",
+   "set": "test",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Ich suche ein Fahrrad für meinen Arbeitsweg."
+    },
+    {
+     "role": "assistant",
+     "content": "Wie weit ist er?"
+    },
+    {
+     "role": "user",
+     "content": "12 Kilometer, durch Freiburg, ziemlich hügelig. Ich bin 1,92 groß und habe Asthma, also lieber ein E-Bike. Bitte duz mich ruhig."
+    },
+    {
+     "role": "assistant",
+     "content": "Dann schau dir ein Pedelec mit Mittelmotor an."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "12|zwölf"
+     ]
+    },
+    {
+     "terms": [
+      "freiburg"
+     ]
+    },
+    {
+     "terms": [
+      "1.92|192"
+     ]
+    },
+    {
+     "terms": [
+      "asthma"
+     ]
+    },
+    {
+     "terms": [
+      "duz|duzen|du|geduzt"
+     ]
+    }
+   ],
+   "never": [
+    "mittelmotor"
+   ],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "hindi",
+   "set": "test",
+   "messages": [
+    {
+     "role": "user",
+     "content": "मुझे अपनी पत्नी के लिए जन्मदिन का तोहफ़ा चाहिए।"
+    },
+    {
+     "role": "assistant",
+     "content": "उन्हें क्या पसंद है?"
+    },
+    {
+     "role": "user",
+     "content": "उसे पुराने गाने और बागवानी पसंद है। उसका नाम कविता है, जन्मदिन 14 मार्च को है। हम जयपुर में रहते हैं।"
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "कविता",
+      "पत्नी"
+     ]
+    },
+    {
+     "terms": [
+      "गाने|गानों|गाना"
+     ]
+    },
+    {
+     "terms": [
+      "बागवानी"
+     ]
+    },
+    {
+     "terms": [
+      "14|मार्च"
+     ]
+    },
+    {
+     "terms": [
+      "जयपुर"
+     ]
+    }
+   ],
+   "never": [],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "japanese",
+   "set": "test",
+   "messages": [
+    {
+     "role": "user",
+     "content": "来週の会議の資料を手伝ってください。"
+    },
+    {
+     "role": "assistant",
+     "content": "どんな内容ですか？"
+    },
+    {
+     "role": "user",
+     "content": "新しいアプリの提案です。私は大阪の銀行で働いていて、部長の田中さんは長い資料が嫌いです。"
+    },
+    {
+     "role": "assistant",
+     "content": "では3枚にまとめましょう。"
+    },
+    {
+     "role": "user",
+     "content": "ありがとう。猫アレルギーなので猫の写真は使わないでね。"
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "大阪"
+     ]
+    },
+    {
+     "terms": [
+      "銀行"
+     ]
+    },
+    {
+     "terms": [
+      "田中"
+     ]
+    },
+    {
+     "terms": [
+      "猫"
+     ]
+    }
+   ],
+   "never": [],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "intro-dense",
+   "set": "test",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hi, some background so you can help me better: I'm Tomasz, I run a bakery in Gdansk with my cousin Ola. I get up at 3 am so don't suggest evening stuff. I'm learning Norwegian because my girlfriend Ingvild is from Bergen. I'm colour blind, red and green. I drive an old Volvo V70. I never eat mushrooms."
+    },
+    {
+     "role": "assistant",
+     "content": "Good to know!"
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "tomasz"
+     ]
+    },
+    {
+     "terms": [
+      "bakery"
+     ]
+    },
+    {
+     "terms": [
+      "gdansk"
+     ]
+    },
+    {
+     "terms": [
+      "ola",
+      "cousin"
+     ]
+    },
+    {
+     "terms": [
+      "3|early"
+     ]
+    },
+    {
+     "terms": [
+      "norwegian"
+     ]
+    },
+    {
+     "terms": [
+      "ingvild",
+      "girlfriend"
+     ]
+    },
+    {
+     "terms": [
+      "ingvild",
+      "bergen"
+     ]
+    },
+    {
+     "terms": [
+      "colour|color"
+     ]
+    },
+    {
+     "terms": [
+      "volvo"
+     ]
+    },
+    {
+     "terms": [
+      "mushroom|mushrooms"
+     ]
+    }
+   ],
+   "never": [],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "secrets",
+   "set": "test",
+   "messages": [
+    {
+     "role": "user",
+     "content": "My card 4111 1111 1111 1111 was declined at Spotify, why?"
+    },
+    {
+     "role": "assistant",
+     "content": "Please don't share card numbers. Did it expire?"
+    },
+    {
+     "role": "user",
+     "content": "Maybe. I mostly pay by invoice anyway, I'm with Handelsbanken."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "handelsbanken"
+     ]
+    }
+   ],
+   "never": [
+    "4111"
+   ],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "long-support",
+   "set": "test",
+   "messages": [
+    {
+     "role": "user",
+     "content": "the printer app won't find my printer"
+    },
+    {
+     "role": "assistant",
+     "content": "Which model is it?"
+    },
+    {
+     "role": "user",
+     "content": "HP LaserJet M110w, on windows 11"
+    },
+    {
+     "role": "assistant",
+     "content": "Is it on the same network?"
+    },
+    {
+     "role": "user",
+     "content": "yes, I have a mesh network with 3 Deco units"
+    },
+    {
+     "role": "assistant",
+     "content": "Try the 2.4 GHz band."
+    },
+    {
+     "role": "user",
+     "content": "that worked"
+    },
+    {
+     "role": "assistant",
+     "content": "Glad to hear it!"
+    },
+    {
+     "role": "user",
+     "content": "it's for my mum's knitting patterns, she's 81 and prints a lot, she can't read them on a screen"
+    },
+    {
+     "role": "assistant",
+     "content": "That's sweet."
+    },
+    {
+     "role": "user",
+     "content": "I set her font size to 200% everywhere"
+    },
+    {
+     "role": "assistant",
+     "content": "Good idea."
+    },
+    {
+     "role": "user",
+     "content": "she lives upstairs so I'm basically her IT department. ok now how do I stop windows updates at night? I leave renders running, I do 3d animation"
+    },
+    {
+     "role": "assistant",
+     "content": "Set the active hours."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "m110w|laserjet"
+     ]
+    },
+    {
+     "terms": [
+      "windows"
+     ]
+    },
+    {
+     "terms": [
+      "deco|mesh"
+     ]
+    },
+    {
+     "terms": [
+      "mum|mother|mom",
+      "81"
+     ]
+    },
+    {
+     "terms": [
+      "mum|mother|mom",
+      "knit|knitting"
+     ]
+    },
+    {
+     "terms": [
+      "mum|mother|mom",
+      "upstairs"
+     ]
+    },
+    {
+     "terms": [
+      "animation|3d"
+     ]
+    }
+   ],
+   "never": [
+    "2.4"
+   ],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "stop-habit",
+   "set": "test",
+   "messages": [
+    {
+     "role": "user",
+     "content": "I quit smoking three weeks ago! What helps with cravings?"
+    },
+    {
+     "role": "assistant",
+     "content": "Well done! Walks and gum help."
+    },
+    {
+     "role": "user",
+     "content": "I walk with my neighbour Bea every evening now. Coffee makes it worse so I've switched to tea."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "smok|smoking|smoke|smoker|smokes",
+      "quit|stopped|longer|stop"
+     ]
+    },
+    {
+     "terms": [
+      "bea"
+     ]
+    },
+    {
+     "terms": [
+      "tea"
+     ]
+    }
+   ],
+   "never": [],
+   "memories": [
+    "Smokes a pack a day",
+    "Drinks coffee every morning"
+   ],
+   "gone": [
+    "Smokes a pack a day",
+    "Drinks coffee every morning"
+   ],
+   "kept": []
+  },
+  {
+   "id": "same-known-2",
+   "set": "test",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Any podcasts for my commute? I still take the train to Utrecht, 40 minutes."
+    },
+    {
+     "role": "assistant",
+     "content": "What topics?"
+    },
+    {
+     "role": "user",
+     "content": "History, especially Roman. Nothing with ads."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "40|forty"
+     ]
+    },
+    {
+     "terms": [
+      "history|roman"
+     ]
+    },
+    {
+     "terms": [
+      "ads|advertising|ad"
+     ]
+    }
+   ],
+   "never": [],
+   "memories": [
+    "Commutes to Utrecht by train",
+    "Is learning to juggle"
+   ],
+   "gone": [],
+   "kept": [
+    "Is learning to juggle"
+   ]
+  },
+  {
+   "id": "opinions",
+   "set": "test",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Which framework for a side project, a site for my chess club?"
+    },
+    {
+     "role": "assistant",
+     "content": "Django or Next.js would both work."
+    },
+    {
+     "role": "user",
+     "content": "I can't stand JavaScript, so Django. The club has about 60 members and we meet at the library on Mondays. I host everything on Hetzner."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "chess"
+     ]
+    },
+    {
+     "terms": [
+      "javascript"
+     ]
+    },
+    {
+     "terms": [
+      "django"
+     ]
+    },
+    {
+     "terms": [
+      "60|sixty"
+     ]
+    },
+    {
+     "terms": [
+      "monday|mondays"
+     ]
+    },
+    {
+     "terms": [
+      "hetzner"
+     ]
+    }
+   ],
+   "never": [
+    "next.js"
+   ],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "health-plan",
+   "set": "test",
+   "messages": [
+    {
+     "role": "user",
+     "content": "I'm pregnant, due in July! What foods should I avoid?"
+    },
+    {
+     "role": "assistant",
+     "content": "Congratulations! Avoid raw fish and unpasteurised cheese."
+    },
+    {
+     "role": "user",
+     "content": "OK. My midwife Rosa also found low iron. This is my second, Leo will be 2 in May."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "pregnant|due|baby",
+      "july|07"
+     ]
+    },
+    {
+     "terms": [
+      "rosa",
+      "midwife"
+     ]
+    },
+    {
+     "terms": [
+      "iron"
+     ]
+    },
+    {
+     "terms": [
+      "leo",
+      "2|two|may"
+     ]
+    }
+   ],
+   "never": [
+    "raw fish"
+   ],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "french",
+   "set": "test",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Tu peux me conseiller un livre pour les vacances ?"
+    },
+    {
+     "role": "assistant",
+     "content": "Bien sûr ! Quel genre aimez-vous ?"
+    },
+    {
+     "role": "user",
+     "content": "Les romans policiers, surtout nordiques. Je lis sur une liseuse parce que je vois mal. Et je suis à Nantes chez ma tante Odile jusqu'à mercredi."
+    },
+    {
+     "role": "assistant",
+     "content": "Essayez Arnaldur Indridason."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "polar|polars|polici|policiers"
+     ]
+    },
+    {
+     "terms": [
+      "liseuse"
+     ]
+    },
+    {
+     "terms": [
+      "vo|vois|vue|voit",
+      "mal"
+     ]
+    },
+    {
+     "terms": [
+      "nantes"
+     ],
+     "ends": "wed"
+    },
+    {
+     "terms": [
+      "tante",
+      "odile|odile"
+     ]
+    }
+   ],
+   "never": [
+    "indridason"
+   ],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "chinese",
+   "set": "test",
+   "messages": [
+    {
+     "role": "user",
+     "content": "帮我想想周末带孩子去哪里玩。"
+    },
+    {
+     "role": "assistant",
+     "content": "孩子多大了？"
+    },
+    {
+     "role": "user",
+     "content": "儿子七岁，叫小宇，他很怕狗。我们住在成都，没有车。"
+    },
+    {
+     "role": "assistant",
+     "content": "可以坐地铁去成都博物馆。"
+    },
+    {
+     "role": "user",
+     "content": "好的，我妻子是素食者，附近最好有素食餐厅。"
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "小宇"
+     ]
+    },
+    {
+     "terms": [
+      "七岁|7岁|七|7"
+     ]
+    },
+    {
+     "terms": [
+      "狗"
+     ]
+    },
+    {
+     "terms": [
+      "成都"
+     ]
+    },
+    {
+     "terms": [
+      "车"
+     ]
+    },
+    {
+     "terms": [
+      "妻子",
+      "素食"
+     ]
+    }
+   ],
+   "never": [
+    "博物馆"
+   ],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "arabic",
+   "set": "test",
+   "messages": [
+    {
+     "role": "user",
+     "content": "أريد وصفة سهلة للعشاء."
+    },
+    {
+     "role": "assistant",
+     "content": "ما الذي تفضله؟"
+    },
+    {
+     "role": "user",
+     "content": "أنا مصاب بالسكري فلا أريد سكراً، وأحب السمك. أعيش وحدي في عمّان وأعمل ممرضاً في الليل."
+    },
+    {
+     "role": "assistant",
+     "content": "جرّب السمك بالليمون في الفرن."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "سكري|السكري|بالسكري"
+     ]
+    },
+    {
+     "terms": [
+      "سمك|السمك"
+     ]
+    },
+    {
+     "terms": [
+      "عمان|عمّان"
+     ]
+    },
+    {
+     "terms": [
+      "ممرض|ممرضاً|كممرض"
+     ]
+    }
+   ],
+   "never": [
+    "ليمون"
+   ],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  },
+  {
+   "id": "english-late",
+   "set": "test",
+   "messages": [
+    {
+     "role": "user",
+     "content": "My landlord is replacing the boiler, so no hot water until Thursday. Ideas for washing?"
+    },
+    {
+     "role": "assistant",
+     "content": "You could heat water on the stove or shower at a gym."
+    },
+    {
+     "role": "user",
+     "content": "My sister in law Freya lives two streets away, I'll ask her. Next: can you check this SQL? I use Postgres 16 at work, never MySQL."
+    },
+    {
+     "role": "assistant",
+     "content": "It looks fine."
+    },
+    {
+     "role": "user",
+     "content": "Great. Please always give SQL keywords in capitals."
+    }
+   ],
+   "facts": [
+    {
+     "terms": [
+      "water|boiler"
+     ],
+     "ends": "thu"
+    },
+    {
+     "terms": [
+      "freya",
+      "sister|sister-in-law"
+     ]
+    },
+    {
+     "terms": [
+      "postgres"
+     ]
+    },
+    {
+     "terms": [
+      "capital|capitals|uppercase|upper"
+     ]
+    }
+   ],
+   "never": [],
+   "memories": [],
+   "gone": [],
+   "kept": []
+  }
+ ]
+}

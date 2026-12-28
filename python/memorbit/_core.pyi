@@ -1,5 +1,5 @@
 from collections.abc import Callable, Iterable, Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 from os import PathLike
 from pathlib import Path
 from types import EllipsisType
@@ -160,6 +160,11 @@ class Memory:
 
     keep_sources keeps the original messages passed as source. It is off by
     default, because messages can hold more personal data than facts do.
+
+    keep_expired is how long expired memories stay in the database, hidden. The
+    first call and then one call an hour also delete, for every user, what expired
+    longer ago than that. If that fails, the call itself still succeeds. None keeps
+    them until you call forget_expired.
     """
 
     def __new__(
@@ -170,6 +175,7 @@ class Memory:
         embedding_model: str | None = None,
         model: Callable[[str], str] | None = None,
         keep_sources: bool = False,
+        keep_expired: timedelta | None = ...,
     ) -> Self: ...
     def add(
         self,
@@ -190,8 +196,8 @@ class Memory:
         the whole store, not only to this user, or this raises an error. The record
         holds it without hyphens.
 
-        From expires_at on, the memory is no longer found, but it stays in storage
-        until you call forget_expired. Give a time with a time zone.
+        From expires_at on, the memory is no longer found, and it is deleted soon
+        after, as keep_expired says. Give a time with a time zone.
         """
 
     def learn(
@@ -209,8 +215,8 @@ class Memory:
         chat APIs have them. Only those with the role "user" count as said by the
         user. The others help the model understand them.
 
-        The model is asked once for facts, and once more to compare them with what
-        is saved. A fact is saved only if the user's own words back it. One that is
+        The model is asked for facts, a second time if it finds none, and then to
+        compare them with what is saved. A fact is saved only if the user's own words back it. One that is
         known is skipped. One that makes a memory out of date updates that memory,
         and the old text stays in its history. Nothing is deleted.
 
@@ -290,10 +296,10 @@ class Memory:
         """Permanently delete everything about a user, across all agents."""
 
     def forget_expired(self) -> int:
-        """Permanently delete all memories that have expired, of every user.
+        """Permanently delete all memories that have expired, of every user, now.
 
-        Until then they are not found, but history, forget and forget_user still
-        reach them. Call this regularly, for example once a day.
+        Other calls do this too, once an hour, unless keep_expired says otherwise.
+        Until then history, forget and forget_user still reach them.
         """
 
     def embed_missing(self) -> int:
