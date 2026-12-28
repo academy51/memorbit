@@ -4,7 +4,8 @@
 
 ## Where to go next
 
-- [Install it](install.md), then [use it from Python](python.md) or [Rust](rust.md).
+- [Install it](install.md), then use it from [Python](python.md),
+  [JavaScript or TypeScript](javascript.md), or [Rust](rust.md).
 - See [a chat agent that remembers](chat-agent.md), or connect the
   [agent framework](frameworks.md) or [coding agent](coding-agents.md) you use.
 - [Learn facts from conversations](learning.md), and [let old ones expire](expiry.md).

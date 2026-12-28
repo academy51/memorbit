@@ -11,3 +11,4 @@ dist/
 *.db-wal
 /site/
 /benchmarks/data/
+node_modules/

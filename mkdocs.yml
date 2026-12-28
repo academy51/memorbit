@@ -25,6 +25,7 @@ nav:
       - Overview: index.md
       - install.md
       - python.md
+      - javascript.md
       - chat-agent.md
   - Guides:
       - learning.md

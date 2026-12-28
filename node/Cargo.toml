@@ -1,0 +1,22 @@
+[package]
+name = "memorbit-node"
+version.workspace = true
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+doctest = false
+
+[dependencies]
+chrono = "0.4"
+# Node.js contains its own OpenSSL. A library that uses the system's would mix the two.
+memorbit = { path = "../core", features = ["vendored-openssl"] }
+napi = { version = "3", default-features = false, features = ["napi9", "tokio_rt"] }
+napi-derive = "3"
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "sync"] }
+
+[build-dependencies]
+napi-build = "2"

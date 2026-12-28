@@ -1,5 +1,6 @@
 //! The built-in backends.
 
+mod closable;
 mod in_memory;
 #[cfg(any(
     feature = "mongodb",
@@ -24,6 +25,7 @@ mod sqlite;
 #[cfg(any(feature = "mysql", feature = "postgres", feature = "sqlite"))]
 mod upgrades;
 
+pub use closable::ClosableStore;
 pub use in_memory::InMemoryStore;
 #[cfg(feature = "mongodb")]
 pub use mongodb::{MongoOptions, MongoStore};

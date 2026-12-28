@@ -72,6 +72,26 @@ jobs:
           "a2a-sdk[http-server]" ".[langchain,langgraph,a2a,mcp]"
       - run: python -m pytest -rs
 
+  # The Node.js package, with in-memory and SQLite storage. npm ci also builds it.
+  node:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: ["22", "26"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci
+      - run: npm test
+
   # Linux also runs the database servers, so every kind of storage is tested.
   test-servers:
     strategy:
@@ -133,6 +153,11 @@ jobs:
       # Supabase has these roles for visitors and signed-in users.
       - run: psql "$MEMORBIT_TEST_POSTGRES" -c "CREATE ROLE anon NOLOGIN" -c "CREATE ROLE authenticated NOLOGIN"
       - run: cargo test --locked -p memorbit
+      # With this built, pytest also runs the Node.js tests on every server.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - run: npm ci
       - run: >-
           pip install pytest "psycopg[binary]" "pymysql[rsa]" redis pymongo
           "a2a-sdk[http-server]" ".[langchain,langgraph,a2a,mcp]"

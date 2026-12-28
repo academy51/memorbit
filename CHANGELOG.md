@@ -5,7 +5,7 @@ Changes that users will notice, newest first. Versions follow
 
 ## Unreleased
 
-Nothing yet.
+- A Node.js package with TypeScript types, on the same core and the same databases.
 
 ## 0.0.1 (2026-12-28)
 

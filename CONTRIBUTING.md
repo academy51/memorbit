@@ -25,6 +25,7 @@ welcome.
    cargo test -p memorbit
    pytest
    pip install mypy && mypy --strict python/memorbit
+   npm install && npm test
    ```
 
 5. Add a line under "Unreleased" in `CHANGELOG.md` if users will notice the change.
@@ -39,6 +40,7 @@ By contributing, you agree that your work is shared under the
 | --- | --- |
 | `core/` | the Rust library: the memory rules, ranking and built-in storage |
 | `python/` | the Python package on top of it |
+| `node/` | the Node.js package on top of it, with its tests |
 | `supabase/` | database migrations for Supabase apps |
 | `tests/` | Python tests; most run once for every backend |
 | `benchmarks/` | search quality measurements |

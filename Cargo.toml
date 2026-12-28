@@ -1,7 +1,7 @@
 [workspace]
-members = ["core", "python"]
+members = ["core", "node", "python"]
 resolver = "3"
 
-# The one place to change the version, for Rust and Python.
+# The version for Rust and Python. Keep the one in package.json the same.
 [workspace.package]
 version = "0.0.1"

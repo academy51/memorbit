@@ -1,15 +1,14 @@
 //! Python bindings. The behaviour lives in the core crate; this only converts.
 
 use std::path::PathBuf;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::Arc;
 
 use ::memorbit as core;
 use chrono::{DateTime, FixedOffset, Utc};
-use core::stores::{MongoOptions, MySqlOptions, PostgresOptions, RedisOptions, SqliteStore};
-use core::{
-    AddOptions, BoxError, Changes, EmbeddingModel, Error, Message, Metadata, Scope, Store,
-    UpdateOptions,
+use core::stores::{
+    ClosableStore, MongoOptions, MySqlOptions, PostgresOptions, RedisOptions, SqliteStore,
 };
+use core::{AddOptions, BoxError, Error, Message, Metadata, Scope, UpdateOptions};
 use pyo3::exceptions::{PyException, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::intern;
 use pyo3::prelude::*;
@@ -23,81 +22,8 @@ use custom::PythonStore;
 pyo3::create_exception!(memorbit, StorageError, PyException, "The database failed.");
 pyo3::create_exception!(memorbit, ModelError, PyException, "The model's answer cannot be used.");
 
-/// A store that Python can close while other objects still refer to it.
-#[derive(Clone)]
-struct Handle(Arc<RwLock<Option<Arc<dyn Store>>>>);
-
-impl Handle {
-    fn new(store: impl Store + 'static) -> Self {
-        Self(Arc::new(RwLock::new(Some(Arc::new(store)))))
-    }
-
-    fn open(&self) -> core::Result<Arc<dyn Store>> {
-        let store = self.0.read().unwrap_or_else(PoisonError::into_inner).clone();
-        store.ok_or_else(|| Error::storage("the store is closed"))
-    }
-
-    fn close(&self) {
-        let store = self.0.write().unwrap_or_else(PoisonError::into_inner).take();
-        drop(store);
-    }
-}
-
-impl Store for Handle {
-    fn insert(&self, record: &core::Record) -> core::Result<()> {
-        self.open()?.insert(record)
-    }
-
-    fn get(&self, id: &str, scope: &Scope) -> core::Result<Option<core::Record>> {
-        self.open()?.get(id, scope)
-    }
-
-    fn recent(&self, scope: &Scope, limit: Option<usize>) -> core::Result<Vec<core::Record>> {
-        self.open()?.recent(scope, limit)
-    }
-
-    fn history(&self, id: &str, scope: &Scope) -> core::Result<Vec<core::Record>> {
-        self.open()?.history(id, scope)
-    }
-
-    fn update(
-        &self,
-        id: &str,
-        scope: &Scope,
-        changes: &Changes,
-    ) -> core::Result<Option<core::Record>> {
-        self.open()?.update(id, scope, changes)
-    }
-
-    fn delete(&self, id: &str, scope: &Scope) -> core::Result<bool> {
-        self.open()?.delete(id, scope)
-    }
-
-    fn delete_all(&self, user_id: &str, agent_id: Option<&str>) -> core::Result<u64> {
-        self.open()?.delete_all(user_id, agent_id)
-    }
-
-    fn delete_expired(&self, now: DateTime<Utc>) -> core::Result<u64> {
-        self.open()?.delete_expired(now)
-    }
-
-    fn register_embedding(&self, model: &EmbeddingModel) -> core::Result<EmbeddingModel> {
-        self.open()?.register_embedding(model)
-    }
-
-    fn search(
-        &self,
-        scope: &Scope,
-        query: &str,
-        embedding: Option<&[f32]>,
-        limit: usize,
-    ) -> core::Result<Vec<core::SearchResult>> {
-        self.open()?.search(scope, query, embedding, limit)
-    }
-}
-
 #[pyclass(frozen, subclass, name = "Store", module = "memorbit")]
-struct PyStore(Handle);
+struct PyStore(ClosableStore);
 
 #[pymethods]
 impl PyStore {
@@ -113,8 +39,10 @@ struct InMemoryStore;
 impl InMemoryStore {
     #[new]
     fn new() -> PyClassInitializer<Self> {
-        PyClassInitializer::from(PyStore(Handle::new(core::stores::InMemoryStore::default())))
-            .add_subclass(Self)
+        PyClassInitializer::from(PyStore(
+            ClosableStore::new(core::stores::InMemoryStore::default()),
+        ))
+        .add_subclass(Self)
     }
 }
 
@@ -126,7 +54,7 @@ impl SQLiteStore {
     #[new]
     fn new(py: Python<'_>, path: PathBuf) -> PyResult<PyClassInitializer<Self>> {
         let store = py.detach(|| SqliteStore::open(path)).map_err(to_py_err)?;
-        Ok(PyClassInitializer::from(PyStore(Handle::new(store))).add_subclass(Self))
+        Ok(PyClassInitializer::from(PyStore(ClosableStore::new(store))).add_subclass(Self))
     }
 }
 
@@ -147,7 +75,7 @@ impl PostgresStore {
         let options = PostgresOptions { max_connections, create_table, ssl_root_cert };
         let store =
             py.detach(|| core::stores::PostgresStore::connect(url, options)).map_err(to_py_err)?;
-        Ok(PyClassInitializer::from(PyStore(Handle::new(store))).add_subclass(Self))
+        Ok(PyClassInitializer::from(PyStore(ClosableStore::new(store))).add_subclass(Self))
     }
 }
 
@@ -168,7 +96,7 @@ impl MySQLStore {
         let options = MySqlOptions { max_connections, create_table, ssl_root_cert };
         let store =
             py.detach(|| core::stores::MySqlStore::connect(url, options)).map_err(to_py_err)?;
-        Ok(PyClassInitializer::from(PyStore(Handle::new(store))).add_subclass(Self))
+        Ok(PyClassInitializer::from(PyStore(ClosableStore::new(store))).add_subclass(Self))
     }
 }
 
@@ -191,7 +119,7 @@ impl RedisStore {
         let options = RedisOptions { max_connections, key_prefix, ssl_root_cert };
         let store =
             py.detach(|| core::stores::RedisStore::connect(url, options)).map_err(to_py_err)?;
-        Ok(PyClassInitializer::from(PyStore(Handle::new(store))).add_subclass(Self))
+        Ok(PyClassInitializer::from(PyStore(ClosableStore::new(store))).add_subclass(Self))
     }
 }
 
@@ -211,7 +139,7 @@ impl MongoDBStore {
         let options = MongoOptions { max_connections, create_index };
         let store =
             py.detach(|| core::stores::MongoStore::connect(url, options)).map_err(to_py_err)?;
-        Ok(PyClassInitializer::from(PyStore(Handle::new(store))).add_subclass(Self))
+        Ok(PyClassInitializer::from(PyStore(ClosableStore::new(store))).add_subclass(Self))
     }
 }
 
@@ -233,7 +161,7 @@ impl<'py> FromPyObject<'_, 'py> for NewExpiry {
 #[pyclass(frozen, module = "memorbit")]
 struct Memory {
     inner: core::Memory,
-    store: Handle,
+    store: ClosableStore,
     /// Set for a store written in Python, which has its own close method.
     custom: Option<Py<PyAny>>,
 }
@@ -252,13 +180,13 @@ impl Memory {
     ) -> PyResult<Self> {
         let mut custom = None;
         let store = match store {
-            None => Handle::new(core::stores::InMemoryStore::default()),
+            None => ClosableStore::new(core::stores::InMemoryStore::default()),
             Some(store) => match store.cast::<PyStore>() {
                 Ok(native) => native.get().0.clone(),
                 Err(_) => {
                     let store = PythonStore::new(&store)?;
                     custom = Some(store.object());
-                    Handle::new(store)
+                    ClosableStore::new(store)
                 }
             },
         };
@@ -449,7 +377,7 @@ impl Memory {
     }
 
     fn close(&self, py: Python<'_>) -> PyResult<()> {
-        let was_open = self.store.open().is_ok();
+        let was_open = self.store.is_open();
         py.detach(|| self.store.close());
         if let Some(custom) = self.custom.as_ref().filter(|_| was_open) {
             custom.call_method0(py, intern!(py, "close"))?;

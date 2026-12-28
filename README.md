@@ -1,9 +1,9 @@
 # memorbit
 
 <!-- --8<-- [start:intro] -->
-Long-term memory for AI agents and chat agents. A Rust core with Python
-bindings. Start in memory, then move to SQLite, Postgres, MySQL, Redis or MongoDB
-by changing one line.
+Long-term memory for AI agents and chat agents. A Rust core that you can use from
+Python, Node.js and Rust. Start in memory, then move to SQLite, Postgres, MySQL, Redis
+or MongoDB by changing one line.
 
 > Early version. The API may change between releases. Databases upgrade
 > themselves, but keep a backup of important data.
@@ -35,6 +35,7 @@ it also needs `pkg-config` and the OpenSSL headers
 To get the newest code, run `pip install git+https://github.com/academy51/memorbit`. To
 work on it, clone it and run `pip install .` in its folder. Both build from source.
 
+For Node.js, see [below](https://github.com/academy51/memorbit#use-it-from-javascript-and-typescript).
 It is not on crates.io yet.
 <!-- --8<-- [end:install] -->
 
@@ -89,6 +90,71 @@ To delete in bulk, use `forget_agent(user_id=..., agent_id=...)` for one agent's
 own memories, or `forget_user(user_id=...)` for everything about a user. Both
 delete the history too. Database backups are yours to manage.
 <!-- --8<-- [end:python] -->
+
+## Use it from JavaScript and TypeScript
+
+<!-- --8<-- [start:javascript] -->
+The Node.js package runs the same Rust core as the Python one, so both behave the same
+and can share a database. It has its own TypeScript types.
+
+It is not on npm yet, so `npm install memorbit` does not work. Install it from the code.
+You need Node.js 22.12 or newer, Git, a current [Rust](https://rustup.rs) and a C
+compiler. On Linux you also need `make` and Perl (`apt install build-essential perl`).
+
+```sh
+npm install --allow-git=root github:academy51/memorbit
+```
+
+The first build takes a few minutes. npm 12 refuses packages from Git without
+`--allow-git=root`. Older versions don't need it.
+
+```ts
+import { Memory, SQLiteStore } from "memorbit";
+
+const store = await SQLiteStore.open("memory.db");
+const memory = new Memory({ store }); // or new Memory() to keep it in memory
+
+const fact = await memory.add("Allergic to peanuts", { userId: "sam" });
+await memory.add("Prefers short answers", { userId: "sam", agentId: "support" });
+
+const found = await memory.search("Any peanuts in this?", { userId: "sam", agentId: "support" });
+for (const { score, record } of found) {
+  console.log(score, record.text);
+}
+
+await memory.update(fact.id, { userId: "sam", text: "Allergic to all nuts" });
+await memory.forget(fact.id, { userId: "sam" });
+```
+
+Everything else is as in the Python guides, with these differences:
+
+- Names are in camel case, such as `forgetUser` and `expiresAt`, and a missing value is
+  `null`.
+- Every call returns a promise and runs on another thread, so it doesn't hold up your
+  server. Up to 16 calls run at once. Change that with `maxThreads`.
+- You connect to a database with `await PostgresStore.connect(url)`, and in the same way
+  with `MySQLStore`, `RedisStore` and `MongoDBStore`.
+- `embedder` and `model` may be async functions:
+
+```ts
+const memory = new Memory({
+  store: await PostgresStore.connect("postgresql://..."),
+  embedder: (text) => myModel.embed(text), // any list of numbers
+  embeddingModel: "my-model",
+  model: async (prompt) => (await client.responses.create({ model: "...", input: prompt })).output_text,
+});
+const learned = await memory.learn(messages, { userId: "sam" });
+```
+
+- Unusable values, such as an empty `userId`, raise an `InvalidError`.
+- `Date` has no microseconds, so times are cut to milliseconds when you read them. Whole
+  numbers above 2^53 in metadata that Python saved lose digits when you read them. The
+  database keeps both as they were.
+
+Not there yet: Elasticsearch, OpenSearch, DynamoDB, Cosmos DB, stores of your own and
+the agent framework connections, which are written in Python. It needs Node.js, so it
+doesn't run in browsers or edge functions, and it was not tried with Bun or Deno.
+<!-- --8<-- [end:javascript] -->
 
 ## A chat agent that remembers
 
@@ -730,6 +796,7 @@ pip install langchain langgraph 'a2a-sdk[http-server]' mcp  # for the agent test
 pip install strands-agents google-adk llama-index-core agent-framework-core crewai  # Python 3.11 to 3.13
 maturin develop && pytest   # every backend, from Python
 cargo test -p memorbit     # every backend, from Rust
+npm install && npm test    # the Node.js package; pytest then also runs it on every server
 ```
 
 Tests for a database server do not run unless you point them at one. They create
@@ -751,7 +818,7 @@ export MEMORBIT_TEST_COSMOSDB=http://127.0.0.1:8081
 ## Releasing
 
 <!-- --8<-- [start:releasing] -->
-1. Change the version in `Cargo.toml`, run `cargo check` to update `Cargo.lock`,
+1. Change the version in `Cargo.toml` and `package.json`, run `cargo check` to update `Cargo.lock`,
    and merge that to main.
 2. If the dependencies changed, install
    [cargo-about](https://github.com/EmbarkStudios/cargo-about) and update their
