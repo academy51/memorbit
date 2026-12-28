@@ -52,7 +52,7 @@ use a database URL there. The server listens on the port in `PORT`, or 8000.
 **Without Docker**, install it and put a reverse proxy with `https://` in front:
 
 ```sh
-pip install "memorbit[server] @ git+https://github.com/academy51/memorbit"
+pip install "memorbit[server]"
 memorbit-server   # listens on 127.0.0.1:8000
 ```
 

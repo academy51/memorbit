@@ -5,7 +5,12 @@ Changes that users will notice, newest first. Versions follow
 
 ## Unreleased
 
-- A Node.js package with TypeScript types, on the same core and the same databases.
+Nothing yet.
+
+## 0.0.2 (2026-12-28)
+
+- A Node.js package with TypeScript types, on the same core and the same databases. It is
+  not on npm yet, so install it from the code.
 - Searches in DynamoDB and Cosmos DB read small index entries and the likely matches,
   not all of a user's memories. Tables that hold memories already are indexed when opened.
 - Searches by words find other forms of a word, such as "dog" for "dogs", and work in
