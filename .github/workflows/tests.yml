@@ -45,7 +45,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: >-
-          pip install pytest "a2a-sdk[http-server]"
+          pip install pytest "a2a-sdk[http-server]" openai-agents pydantic-ai-slim fastapi httpx
           ".[langchain,langgraph,a2a,mcp,server,strands,google-adk,llama-index,agent-framework,crewai]"
       - run: python -m pytest -rs
 

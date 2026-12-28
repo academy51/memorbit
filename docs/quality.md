@@ -10,14 +10,13 @@ public benchmark of long chat histories under the MIT licence.
 | **Chats:** all of those needed in the top 5 | 84.9% | **91.1%** |
 | **Chats:** all of those needed in the top 10 | 90.6% | **96.4%** |
 | **Messages:** at least one with the answer in the top 5 | 82.3% | **85.7%** |
-| **Messages:** all of those needed in the top 5 | 58.1% | **57.9%** |
+| **Messages:** all of those needed in the top 5 | 58.1% | 57.9% |
 | **Messages:** all of those needed in the top 10 | 71.3% | **77.2%** |
 
 Many questions need facts from several chats, which is why finding *all* of them is
 harder. By chance alone, these percentages can be off by up to about 5 points.
 
-Both were measured after searches learned to match forms of a word. That raised "words
-only" by 1 to 3 points, and "words and meaning" by up to 2.
+Version 0.0.1 did 1 to 3 points worse in most rows, because it could not match forms of a word.
 
 **What to take from it:** pass an embedder if you can, and give your model about 10
 memories instead of the usual 5 when a question may need several.
@@ -92,6 +91,8 @@ not chats.
   before this test and not adjusted to it.
 - **Storage:** in memory. SQLite gave exactly the same numbers. Other databases
   were not measured.
+
+[Compared with other libraries](comparison.md) has the same test for Mem0 and LangGraph.
 
 Run it yourself with the
 [benchmark script](https://github.com/academy51/memorbit/blob/main/benchmarks/README.md).

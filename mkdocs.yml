@@ -27,6 +27,7 @@ nav:
       - python.md
       - javascript.md
       - chat-agent.md
+      - examples.md
   - Guides:
       - learning.md
       - expiry.md
@@ -40,6 +41,8 @@ nav:
       - rust.md
   - Reference:
       - reference.md
+      - architecture.md
+      - comparison.md
       - quality.md
   - Project:
       - contributing.md

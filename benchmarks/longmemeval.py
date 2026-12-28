@@ -54,10 +54,10 @@ def metrics(ranked: list[str], wanted: set[str]) -> dict[str, float]:
     return scores
 
 
-def messages(question: Question) -> list[tuple[str, str, bool]]:
-    """Return (session id, text, whether it holds evidence) for each message."""
+def messages(question: Question) -> list[tuple[str, str, str, bool]]:
+    """Return (session id, role, text, whether it holds evidence) for each message."""
     return [
-        (session_id, message["content"], bool(message.get("has_answer")))
+        (session_id, message["role"], message["content"], bool(message.get("has_answer")))
         for session_id, session in zip(
             question["haystack_session_ids"], question["haystack_sessions"], strict=True
         )
@@ -70,7 +70,7 @@ def evaluate(question: Question, memory: Memory) -> dict[str, dict[str, float]]:
     """Store one question's history, search it, and score sessions and messages."""
     user = question["question_id"]
     wanted_messages = set()
-    for session_id, text, evidence in messages(question):
+    for session_id, _, text, evidence in messages(question):
         record = memory.add(text, user_id=user, metadata={"session": session_id})
         if evidence:
             wanted_messages.add(record.id)
@@ -93,9 +93,8 @@ def load_questions(path: Path | None) -> list[Question]:
             partial = path.with_suffix(".part")
             urllib.request.urlretrieve(DATASET_URL, partial)
             partial.rename(path)
-        with path.open("rb") as file:
-            if hashlib.file_digest(file, "sha256").hexdigest() != DATASET_SHA256:
-                raise SystemExit(f"{path} is not the expected file. Delete it and run again.")
+        if hashlib.sha256(path.read_bytes()).hexdigest() != DATASET_SHA256:
+            raise SystemExit(f"{path} is not the expected file. Delete it and run again.")
     questions: list[Question] = json.loads(path.read_text(encoding="utf-8"))
     # These have no answer in the history, so there is nothing to find.
     return [q for q in questions if not q["question_id"].endswith("_abs")]
@@ -170,7 +169,7 @@ def main() -> None:
 
     results = {"words": run(questions, lambda: Memory(store()))}
     if not args.words_only:
-        texts = [text for q in questions for _, text, _ in messages(q)]
+        texts = [m[2] for q in questions for m in messages(q)]
         vectors = embed_all(texts + [q["question"] for q in questions])
         results["words and meaning"] = run(
             questions,

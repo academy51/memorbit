@@ -12,3 +12,5 @@
 - Pick [a database](storage.md), or add memory to a [Supabase](supabase.md) app.
 - Read [how search works and what limits it](search.md), and
   [how well it does](quality.md).
+- Run the [examples](examples.md), see [how memorbit is built](architecture.md), and
+  [how it compares with other libraries](comparison.md).

@@ -44,7 +44,8 @@ By contributing, you agree that your work is shared under the
 | `supabase/` | database migrations for Supabase apps |
 | `tests/` | Python tests; most run once for every backend |
 | `deploy/` | files to host `memorbit-server` with Docker |
-| `benchmarks/` | search quality measurements |
+| `examples/` | complete programs, each run by `tests/test_examples.py` or its own test |
+| `benchmarks/` | search quality measurements, and the comparison with other libraries |
 | `docs/` | the documentation website |
 
 ## Rules the code keeps

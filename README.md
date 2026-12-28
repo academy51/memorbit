@@ -9,6 +9,9 @@ or MongoDB by changing one line.
 > themselves, but keep a backup of important data.
 <!-- --8<-- [end:intro] -->
 
+[How it is built](https://github.com/academy51/memorbit/blob/main/docs/architecture.md) ·
+[Compared with others](https://github.com/academy51/memorbit/blob/main/docs/comparison.md) ·
+[Examples](https://github.com/academy51/memorbit/blob/main/docs/examples.md) ·
 [Search quality](https://github.com/academy51/memorbit/blob/main/docs/quality.md) ·
 [Contributing](https://github.com/academy51/memorbit/blob/main/CONTRIBUTING.md) ·
 [Changelog](https://github.com/academy51/memorbit/blob/main/CHANGELOG.md) ·
@@ -318,6 +321,22 @@ Installing memorbit alone brings in none of these. Add what you use:
 pip install "memorbit[langchain]"
 # or langgraph, a2a, strands, google-adk, llama-index, agent-framework, crewai
 ```
+
+| Framework | Extra | What memorbit plugs in as | Example |
+| --- | --- | --- | --- |
+| LangChain | `langchain` | agent middleware | [frameworks/langchain_agent.py](https://github.com/academy51/memorbit/blob/main/examples/frameworks/langchain_agent.py) |
+| LangGraph | `langgraph` | a LangGraph store | [frameworks/langgraph_agent.py](https://github.com/academy51/memorbit/blob/main/examples/frameworks/langgraph_agent.py) |
+| A2A | `a2a` | tools inside your `AgentExecutor` | [a2a_agent.py](https://github.com/academy51/memorbit/blob/main/examples/a2a_agent.py) |
+| Strands | `strands` | a store for `MemoryManager` | [frameworks/strands_agent.py](https://github.com/academy51/memorbit/blob/main/examples/frameworks/strands_agent.py) |
+| Google ADK | `google-adk` | a memory service | [frameworks/google_adk_agent.py](https://github.com/academy51/memorbit/blob/main/examples/frameworks/google_adk_agent.py) |
+| LlamaIndex | `llama-index` | a memory block | [frameworks/llama_index_agent.py](https://github.com/academy51/memorbit/blob/main/examples/frameworks/llama_index_agent.py) |
+| Microsoft Agent Framework | `agent-framework` | a context provider | [frameworks/microsoft_agent.py](https://github.com/academy51/memorbit/blob/main/examples/frameworks/microsoft_agent.py) |
+| CrewAI | `crewai` | storage for CrewAI's own memory | [frameworks/crewai_crew.py](https://github.com/academy51/memorbit/blob/main/examples/frameworks/crewai_crew.py) |
+| OpenAI Agents SDK | none | plain tools | [frameworks/openai_agents.py](https://github.com/academy51/memorbit/blob/main/examples/frameworks/openai_agents.py) |
+| Pydantic AI | none | plain tools | [frameworks/pydantic_ai_agent.py](https://github.com/academy51/memorbit/blob/main/examples/frameworks/pydantic_ai_agent.py) |
+
+Each example holds two separate conversations, and the second one uses what the user
+said in the first. Pass it the name of a model that you have a key for.
 
 **LangChain.** The middleware puts matching memories in the system prompt before
 each run. It also gives the agent tools to save, search and forget memories.
@@ -843,6 +862,7 @@ pip install maturin pytest 'psycopg[binary]' 'pymysql[rsa]' redis pymongo
 pip install elasticsearch opensearch-py boto3 azure-cosmos
 pip install langchain langgraph 'a2a-sdk[http-server]' mcp  # for the agent tests
 pip install strands-agents google-adk llama-index-core agent-framework-core crewai  # Python 3.11 to 3.13
+pip install openai-agents pydantic-ai-slim fastapi httpx  # for the examples
 maturin develop && pytest   # every backend, from Python
 cargo test -p memorbit     # every backend, from Rust
 npm install && npm test    # the Node.js package; pytest then also runs it on every server
