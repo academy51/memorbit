@@ -82,8 +82,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: linux-x86_64, os: ubuntu-latest, container: "quay.io/pypa/manylinux_2_28_x86_64" }
-          - { name: linux-arm64, os: ubuntu-24.04-arm, container: "quay.io/pypa/manylinux_2_28_aarch64" }
+          # manylinux2014 is glibc 2.17, so the packages also install on older systems
+          # such as Amazon Linux 2 (glibc 2.26).
+          - { name: linux-x86_64, os: ubuntu-latest, container: "quay.io/pypa/manylinux2014_x86_64" }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, container: "quay.io/pypa/manylinux2014_aarch64" }
           - { name: macos-arm64, os: macos-latest }
           - { name: macos-x86_64, os: macos-15-intel }
           - { name: windows-x86_64, os: windows-latest }
@@ -100,14 +102,25 @@ jobs:
       # Building OpenSSL needs perl-core.
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
-          manylinux: "2_28"
+          manylinux: "2014"
           container: ${{ matrix.container }}
-          before-script-linux: dnf install -y perl-core
+          before-script-linux: yum install -y perl-core
           args: --release --locked --out dist ${{ runner.os == 'Linux' && '--features vendored-openssl' || '' }}
       # --no-index makes sure this tests the package that was just built.
       - run: pip install --no-index --find-links dist memorbit
       - run: pip install pytest
       - run: python -m pytest -rs
+      # The runner has a new glibc. Run the tests on the oldest one the package is for too.
+      - name: Test on glibc 2.17
+        if: runner.os == 'Linux'
+        env:
+          CONTAINER: ${{ matrix.container }}
+        run: |
+          docker run --rm -v "$PWD:/io" -w /io "$CONTAINER" sh -ec '
+            /opt/python/cp310-cp310/bin/python -m venv /tmp/venv
+            /tmp/venv/bin/pip install --no-index --find-links dist memorbit
+            /tmp/venv/bin/pip install pytest
+            /tmp/venv/bin/python -m pytest -rs -p no:cacheprovider'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.name }}

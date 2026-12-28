@@ -29,7 +29,7 @@ pip install memorbit
 Some features need extra packages. Name the feature to add them, for example
 `pip install "memorbit[langchain]"`.
 
-There are ready-made packages for Linux (x86-64 and ARM, glibc 2.28 or newer), macOS
+There are ready-made packages for Linux (x86-64 and ARM, glibc 2.17 or newer), macOS
 (Intel and Apple silicon) and Windows (x86-64). Anywhere else, pip builds memorbit
 from source, which needs a current [Rust](https://rustup.rs) and a C compiler. On Linux
 it also needs `pkg-config` and the OpenSSL headers
