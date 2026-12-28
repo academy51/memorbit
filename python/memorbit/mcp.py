@@ -71,6 +71,12 @@ def create_server(memory: Memory, *, user_id: str, agent_id: str | None = None) 
         version=version("memorbit"),
         log_level="WARNING",
     )
+    add_tools(server, tools)
+    return server
+
+
+def add_tools(server: MCPServer, tools: MemoryTools) -> None:
+    """Give the server the four tools that a model may use."""
     reads = ToolAnnotations(read_only_hint=True, open_world_hint=False)
     # An update keeps the old text in the history, so saving destroys nothing.
     writes = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False)
@@ -82,7 +88,6 @@ def create_server(memory: Memory, *, user_id: str, agent_id: str | None = None) 
         (tools.forget_memory, deletes),
     ):
         server.tool(annotations=annotations, structured_output=False)(tool)
-    return server
 
 
 def main(arguments: list[str] | None = None) -> None:
@@ -112,18 +117,26 @@ def main(arguments: list[str] | None = None) -> None:
     )
     options = parser.parse_args(arguments)
 
-    # Postgres also takes "host=... dbname=...", which must not become a file name.
-    is_url = "://" in options.store or re.search(r"\b(host|dbname)=", options.store)
-    if is_url and not options.user:
+    if is_url(options.store) and not options.user:
         # Several people may use one database, so a default would mix their memories.
         parser.error("a database URL needs --user or MEMORBIT_USER, to know whose memories to use")
     try:
-        store = _open_url(options.store) if is_url else _open_file(options.store)
+        store = open_store(options.store)
     except (OSError, StorageError, ValueError) as error:
         sys.exit(f"memorbit-mcp: cannot open the memory store: {error}")
     # Some tools stop the server with an interrupt, which is no error.
     with suppress(KeyboardInterrupt), Memory(store) as memory:
         create_server(memory, user_id=options.user or "me", agent_id=options.agent).run()
+
+
+def is_url(store: str) -> bool:
+    # Postgres also takes "host=... dbname=...", which must not become a file name.
+    return "://" in store or re.search(r"\b(host|dbname)=", store) is not None
+
+
+def open_store(name: str) -> Store:
+    """Open a SQLite file or a database URL."""
+    return _open_url(name) if is_url(name) else _open_file(name)
 
 
 def _open_url(url: str) -> Store:

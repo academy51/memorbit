@@ -19,8 +19,12 @@ class MemoryTools:
 
     def __init__(self, memory: Memory, *, user_id: str, agent_id: str | None = None) -> None:
         self._memory = memory
-        self._user_id = user_id
+        self._user = user_id
         self._agent_id = agent_id
+
+    @property
+    def _user_id(self) -> str:
+        return self._user
 
     def recall(self, message: str, *, limit: int = 5) -> str:
         """Return a paragraph for the system prompt, or "" if nothing matches.

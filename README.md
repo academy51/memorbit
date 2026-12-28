@@ -481,6 +481,10 @@ can see a command's arguments. Anyone who can change these settings can choose a
 user, so don't share one database between people who may not see each other's
 memories.
 
+This one works only for tools on your own computer. For claude.ai, Claude's phone apps and
+ChatGPT, host `memorbit-server`, where people sign in and each reaches only their own
+memories: [how to host it](https://github.com/academy51/memorbit/blob/main/docs/hosting.md).
+
 Search here matches words, not meaning. To add an embedder, start the server from
 your own script: `create_server(memory, user_id="sam").run()`, with `create_server`
 from `memorbit.mcp`.

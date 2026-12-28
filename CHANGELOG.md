@@ -11,6 +11,9 @@ Changes that users will notice, newest first. Versions follow
 - Searches by words find other forms of a word, such as "dog" for "dogs", and work in
   Chinese, Japanese, Korean and Thai. Memories you already have are indexed again at each
   user's next search. Stop processes with an older version before you upgrade.
+- `memorbit-server`, a memory connector to host for claude.ai, ChatGPT and other apps on
+  the web. People sign in with Google or another OpenID Connect provider, and each
+  reaches only their own memories.
 
 ## 0.0.1 (2026-12-28)
 

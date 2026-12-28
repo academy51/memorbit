@@ -1,0 +1,26 @@
+# memorbit-server with a SQLite file, behind Caddy, which gets the https certificate.
+# Copy example.env to .env, fill it in, and run: docker compose up -d
+services:
+  memorbit:
+    build: ..
+    restart: unless-stopped
+    environment:
+      MEMORBIT_URL: https://${MEMORBIT_DOMAIN:?}
+      MEMORBIT_SECRET: ${MEMORBIT_SECRET:?}
+      MEMORBIT_OIDC_ISSUER: ${MEMORBIT_OIDC_ISSUER:?}
+      MEMORBIT_OIDC_CLIENT_ID: ${MEMORBIT_OIDC_CLIENT_ID:?}
+      MEMORBIT_OIDC_CLIENT_SECRET: ${MEMORBIT_OIDC_CLIENT_SECRET:?}
+      MEMORBIT_ALLOW: ${MEMORBIT_ALLOW:?}
+      MEMORBIT_STORE: ${MEMORBIT_STORE:-/data/memory.db}
+    volumes: [memories:/data]
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${MEMORBIT_DOMAIN:?} --to memorbit:8000
+    ports: ["80:80", "443:443"]
+    volumes: [certificates:/data]
+
+volumes:
+  memories:
+  certificates:

@@ -43,6 +43,7 @@ By contributing, you agree that your work is shared under the
 | `node/` | the Node.js package on top of it, with its tests |
 | `supabase/` | database migrations for Supabase apps |
 | `tests/` | Python tests; most run once for every backend |
+| `deploy/` | files to host `memorbit-server` with Docker |
 | `benchmarks/` | search quality measurements |
 | `docs/` | the documentation website |
 

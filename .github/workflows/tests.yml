@@ -29,7 +29,7 @@ jobs:
           python-version: "3.13"
       - run: >-
           pip install mypy typing_extensions
-          ".[langchain,langgraph,a2a,mcp,strands,google-adk,llama-index,agent-framework,crewai,elasticsearch,opensearch,dynamodb,cosmosdb]"
+          ".[langchain,langgraph,a2a,mcp,server,strands,google-adk,llama-index,agent-framework,crewai,elasticsearch,opensearch,dynamodb,cosmosdb]"
       - run: mypy --strict python/memorbit
 
   # Every agent framework together. Some of them need Python 3.11 to 3.13.
@@ -46,7 +46,7 @@ jobs:
           python-version: "3.13"
       - run: >-
           pip install pytest "a2a-sdk[http-server]"
-          ".[langchain,langgraph,a2a,mcp,strands,google-adk,llama-index,agent-framework,crewai]"
+          ".[langchain,langgraph,a2a,mcp,server,strands,google-adk,llama-index,agent-framework,crewai]"
       - run: python -m pytest -rs
 
   # SQLite and in-memory storage on every system.
@@ -69,7 +69,7 @@ jobs:
       - run: cargo test --locked -p memorbit
       - run: >-
           pip install pytest "psycopg[binary]" "pymysql[rsa]" redis pymongo
-          "a2a-sdk[http-server]" ".[langchain,langgraph,a2a,mcp]"
+          "a2a-sdk[http-server]" ".[langchain,langgraph,a2a,mcp,server]"
       - run: python -m pytest -rs
 
   # The Node.js package, with in-memory and SQLite storage. npm ci also builds it.
@@ -160,7 +160,7 @@ jobs:
       - run: npm ci
       - run: >-
           pip install pytest "psycopg[binary]" "pymysql[rsa]" redis pymongo
-          "a2a-sdk[http-server]" ".[langchain,langgraph,a2a,mcp]"
+          "a2a-sdk[http-server]" ".[langchain,langgraph,a2a,mcp,server]"
       - run: python -m pytest -rs
 
   # Stores with a client library of their own, on local versions of the services.

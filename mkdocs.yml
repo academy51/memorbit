@@ -33,6 +33,7 @@ nav:
       - async.md
       - frameworks.md
       - coding-agents.md
+      - hosting.md
       - storage.md
       - supabase.md
       - search.md
