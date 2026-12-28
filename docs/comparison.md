@@ -28,10 +28,10 @@ with strict separation of users and without a language model for every save.
 
 | | memorbit | Mem0 2.2.1 | Graphiti 1.0.1 | LangGraph store 1.3.6 | Cognee 1.6.19 | Hindsight 1.4.1 |
 | --- | --- | --- | --- | --- | --- | --- |
-| Runs as | library | library | library | library | library or server | server |
+| Runs as | library, or MCP server | library | library | library | library or server | server |
 | Hosted service by its makers | no | yes | yes, Zep | yes | yes | yes |
 | Without a language model | everything but `learn` | [stores raw text][m-infer] | [needs one][g-llm] | everything | [with a small local model][c-local] | [stores raw text][h-llm] |
-| Search | words, meaning, [a past time](https://github.com/academy51/memorbit#search-the-past) | words, meaning | words, meaning, graph | meaning | words, meaning, graph | words, meaning, graph, dates |
+| Search | words, meaning, [a past time](https://github.com/academy51/memorbit#search-the-past) | words, meaning | words, meaning, graph, [a past time][g-old] | meaning | words, meaning, graph | words, meaning, graph, dates |
 | When a fact changes | new version, old one kept as history | [new fact beside the old one][m-add] | [old fact gets an end date][g-old] | value is overwritten | not checked | [new version, old one kept as history][h-obs] |
 | Calls by memory id also check the user | yes | [no][m-id] | [yours to build][g-you] | yes | not checked | [yes, one bank per user][h-bank] |
 | Sends usage data unless you turn it off | no | [yes][m-tel] | [yes][g-tel] | none found | [yes][c-tel] | none found |

@@ -1,6 +1,6 @@
 # How memorbit is built
 
-memorbit is a library that runs inside your app. There is no server of its own, no
+memorbit is a library that runs inside your app. It needs no server of its own, no
 background job and no network call except to the database, embedding model and language
 model that you pass in.
 
@@ -101,7 +101,7 @@ is one more line in each list. It counts as done when all of them pass.
 
 | Choice | What it gives | What it costs |
 | --- | --- | --- |
-| A library, not a server | nothing to run or secure | each process needs access to the database |
+| A library first, with a server only if you want one | nothing to run or secure | each process needs access to the database |
 | Rust core | one implementation for three languages, fast ranking | building from source needs Rust |
 | You pass the models in as functions | any provider or a local model, and no required packages | you write one small function |
 | Exact user scope before ranking | no missing results for small users | time grows with memories per user |
