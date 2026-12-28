@@ -1,11 +1,13 @@
 import asyncio
+import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
 
 import pytest
 
 pytest.importorskip("langgraph")
 
-from langgraph.store.base import GetOp, PutOp
+from langgraph.store.base import BaseStore, GetOp, PutOp
 from langgraph.store.memory import InMemoryStore as LangGraphInMemoryStore
 from teams import TEAM, may, shared, team_memory
 
@@ -249,20 +251,21 @@ def test_who_asks_can_come_from_the_run():
     def look(state):
         return {"found": get_store().get(("payments",), "deploys").value["text"]}
 
-    async def alook(state):
-        item = await get_store().aget(("payments",), "deploys")
+    async def alook(state, *, store: BaseStore):
+        item = await store.aget(("payments",), "deploys")
         return {"found": item.value["text"]}
 
-    store = MemorbitStore(
-        Memory(access=may),
-        space=lambda namespace: namespace[0],
-        user_id=lambda: get_config()["configurable"]["user_id"],
+    asking = ContextVar("asking")
+    memory = Memory(access=may)
+    store, own = (
+        MemorbitStore(memory, space=lambda namespace: namespace[0], user_id=user_id)
+        for user_id in (lambda: get_config()["configurable"]["user_id"], asking.get)
     )
 
     def put(state):
         get_store().put(("payments",), "deploys", {"text": "On Tuesdays"})
 
-    def graph(node):
+    def graph(node, store=store):
         return StateGraph(State).add_node("node", node).add_edge(START, "node").compile(store=store)
 
     def as_user(user_id):
@@ -272,5 +275,20 @@ def test_who_asks_can_come_from_the_run():
     assert graph(look).invoke({"found": ""}, as_user("sam"))["found"] == "On Tuesdays"
     with pytest.raises(AccessDenied):
         graph(look).invoke({"found": ""}, as_user("eve"))
-    result = asyncio.run(graph(alook).ainvoke({"found": ""}, as_user("sam")))
-    assert result["found"] == "On Tuesdays"
+
+    def from_async_node():
+        return asyncio.run(graph(alook).ainvoke({"found": ""}, as_user("sam")))
+
+    if sys.version_info >= (3, 11):
+        assert from_async_node()["found"] == "On Tuesdays"
+    else:  # LangGraph can't tell an async node there which run it is in.
+        with pytest.raises(RuntimeError, match="outside of a runnable context"):
+            from_async_node()
+
+    async def handle_request(user_id):
+        asking.set(user_id)
+        return await graph(alook, own).ainvoke({"found": ""})
+
+    assert asyncio.run(handle_request("sam"))["found"] == "On Tuesdays"
+    with pytest.raises(AccessDenied):
+        asyncio.run(handle_request("eve"))

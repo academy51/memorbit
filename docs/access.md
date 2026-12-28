@@ -159,6 +159,10 @@ store = MemorbitStore(
 )
 ```
 
+On Python 3.10, LangGraph's `get_config` doesn't work in async nodes, so this raises an error
+there. Keep who asks in a `ContextVar` of your own instead, set it before you call
+`graph.ainvoke`, and pass its `get` as `user_id`.
+
 **Google ADK and CrewAI** save on their own: ADK every message of a session that you add, and
 CrewAI what it finds worth keeping. With a `space`, everyone who may read it can find that.
 In ADK, `app_name` is still the `agent_id`, so only that app finds what it saved.
