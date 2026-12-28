@@ -120,3 +120,13 @@ def store(request, tmp_path):
         return
     yield store
     store.close()
+
+
+def first_key(user_id, agent_id):
+    """What the first memorbit with an index saved for each memory in Redis and MongoDB."""
+    key = 0xCBF29CE484222325
+    for part in (user_id, agent_id, ""):
+        if part is not None:
+            for byte in part.encode() + b"\0":
+                key = (key ^ byte) * 0x100000001B3 % 2**64
+    return key - 2**64 if key >= 2**63 else key

@@ -15,11 +15,18 @@ class Changes:
 def rank_records(
     records: Iterable[Record], query: str, embedding: list[float] | None, limit: int
 ) -> list[SearchResult]: ...
+def count_words(text: str) -> tuple[dict[str, int], int]:
+    """The words that a search finds a text by, how often each occurs, and the total."""
+
+def query_words(query: str) -> list[str]:
+    """The words of a query to look for among those of count_words."""
+
+WORD_RULES: int
+"""Rises when count_words changes, so that a store knows which words are outdated."""
+
 def revise(record: Record, changes: Changes) -> Revision: ...
 
 # The search index of _packed.py. core/src/stores/packed.rs explains it.
-WORD_RULES: int
-
 def pack_entry(record: Record) -> bytes: ...
 def shortlist_size(limit: int, embedding: list[float] | None) -> int | None: ...
 def shortlist(

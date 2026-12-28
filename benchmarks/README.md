@@ -18,5 +18,9 @@ published results. Vectors are kept in `benchmarks/data`, so later runs are quic
 Other options: `--first 50` for a quick try, `--sqlite new.db` to search in SQLite
 instead of in memory, and `--data file.json` for another LongMemEval file.
 
+`python benchmarks/languages.py` measures searches by words in 13 languages, in about half
+a minute. It downloads 18 MB of public questions, which have their own licences: XQuAD and
+JSQuAD CC BY-SA 4.0, KorQuAD CC BY-ND 2.0 KR.
+
 `results.json` holds the published numbers, including the split by question type. If
 you change how search ranks, run it again and include the new file.

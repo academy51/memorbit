@@ -28,6 +28,7 @@ tempfile = "3"
 chrono = "0.4"
 # preserve_order and arbitrary_precision return metadata exactly as it was given.
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+rust-stemmers = { version = "2", default-features = false }
 thiserror = "2"
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4"] }

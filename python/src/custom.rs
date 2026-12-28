@@ -1,5 +1,7 @@
 //! Stores written in Python. See python/memorbit/_custom.py for the interface.
 
+use std::collections::HashMap;
+
 use ::memorbit as core;
 use chrono::{DateTime, FixedOffset, Utc};
 use core::{Changes, EmbeddingModel, Error, Scope, SearchResult, Store};
@@ -130,6 +132,19 @@ impl Store for PythonStore {
                 .collect()
         })
     }
+}
+
+/// The words that a search finds a text by, how often each occurs, and how many there
+/// are in all.
+#[pyfunction]
+pub fn count_words(text: &str) -> (HashMap<String, u32>, u32) {
+    core::words::count_words(text)
+}
+
+/// The words of a query to look for among those of count_words.
+#[pyfunction]
+pub fn query_words(query: &str) -> Vec<String> {
+    core::words::query_words(query)
 }
 
 /// Ranks records as the built-in stores do.

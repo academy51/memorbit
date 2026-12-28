@@ -105,6 +105,26 @@ def test_keyword_search_ranks_and_limits(memory):
     assert len(memory.search("dog allergic", user_id="u1", limit=1)) == 1
 
 
+@pytest.mark.parametrize(
+    ("text", "queries"),
+    [
+        ("Has two dogs", ["dog", "a dog's bed", "DOGS"]),
+        ("Bought a house for the children", ["buying houses", "child"]),
+        ("Живёт с двумя кошками", ["кошка"]),
+        ("我养了一只猫", ["猫", "养猫", "我的猫叫什么名字？"]),
+        ("東京に住んでいて、ネコが好き", ["東京", "ねこかネコか", "どこに住んでいますか"]),
+        ("ผมเลี้ยงหมาสองตัวและชอบดื่มชา", ["หมา", "ชา", "เลี้ยงสัตว์อะไร"]),
+        ("저는 개를 키워요", ["개", "키우는 개"]),
+    ],
+)
+def test_search_finds_forms_of_a_word_and_text_without_spaces(memory, text, queries):
+    expected = memory.add(text, user_id="u1")
+    memory.add("Plays chess", user_id="u1")
+    for query in queries:
+        assert texts(memory.search(query, user_id="u1")) == [expected.text], query
+    assert memory.search("cat 犬 แมว", user_id="u1") == []
+
+
 def test_search_without_a_match_returns_nothing(memory):
     memory.add("The dog is called Rex", user_id="u1")
     assert memory.search("what is the weather", user_id="u1") == []

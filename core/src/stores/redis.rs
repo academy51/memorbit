@@ -27,7 +27,7 @@ use crate::{
 //   words     hash  a word's key, then a block -> postings: the number of a memory
 //                   with this word, and how often the word occurs there. A block is
 //                   for 1024 numbers, so that a change rewrites little.
-//                   The empty word is in every memory. "next" is the next number.
+//                   One stands for all memories, see SCOPE. "next" is the next number.
 //   members   hash  number -> when it was created, how many words it has, its id
 //   sketches  hash  number -> the sketch of the embedding, if it has one
 //   indexed   hash  id -> its number and the keys of its words, to remove it again
@@ -101,7 +101,7 @@ local function save_end(id)
         redis.call('ZREM', KEYS[12], entry:sub(1, 4))
     end
 end
--- Takes the key and count of each word, starting with the empty one.
+-- Takes the key and count of each word, starting with the one for all memories.
 local function index(id, created_at, words, sketch)
     local number = unindex(id) or redis.call('HINCRBY', KEYS[8], 'next', 1) - 1
     local packed = struct.pack('>I4', number)
@@ -447,12 +447,17 @@ impl RedisStore {
         Ok((!complete.is_empty(), hits.collect()))
     }
 
-    /// Indexes what a memorbit from before there was an index has written.
-    fn catch_up(&self, user_id: &str) -> Result<()> {
-        let [records, .., indexed, _] = self.keys(user_id);
+    /// Indexes what an older memorbit has written, and `outdated`, which are the
+    /// numbers of records that it has indexed.
+    fn catch_up(&self, user_id: &str, outdated: &[Vec<u8>]) -> Result<()> {
+        let [records, .., members, _, indexed, _] = self.keys(user_id);
         let (saved, indexed): (HashSet<Vec<u8>>, HashSet<Vec<u8>>) =
             redis::pipe().hkeys(&records).hkeys(indexed).query(&mut *self.connection()?)?;
-        let different: Vec<_> = saved.symmetric_difference(&indexed).collect();
+        let mut different: HashSet<_> = saved.symmetric_difference(&indexed).cloned().collect();
+        for member in self.get_fields(&members, outdated, INDEX_BATCH)?.into_iter().flatten() {
+            different.insert(member.get(12..).ok_or_else(|| unreadable("index"))?.to_vec());
+        }
+        let different: Vec<_> = different.into_iter().collect();
         for ids in different.chunks(BATCH) {
             for (id, saved) in ids.iter().zip(self.get_fields(&records, ids, BATCH)?) {
                 let Some(saved) = saved else {
@@ -474,7 +479,7 @@ type Postings = Vec<(i64, u32)>;
 /// What the scripts need to index a record.
 struct PackedEntry {
     created_at: [u8; 8],
-    /// The key and count of each word, starting with the empty one.
+    /// The key and count of each word, starting with [`index::SCOPE`].
     words: Vec<u8>,
     /// Empty when there is none.
     sketch: Vec<u8>,
@@ -614,12 +619,16 @@ impl Store for RedisStore {
         embedding: Option<&[f32]>,
         limit: usize,
     ) -> Result<Vec<SearchResult>> {
-        let mut words = vec![String::new()];
+        let mut words = index::OLD_SCOPES.map(str::to_owned).to_vec();
+        words.push(index::SCOPE.to_owned());
         words.extend(query_words(query));
         let (complete, mut hits) = self.look_up(scope, &words)?;
-        if !complete {
-            self.catch_up(&scope.user_id)?;
-            (_, hits) = self.look_up(scope, &words)?;
+        let outdated: Vec<_> = hits.drain(..index::OLD_SCOPES.len()).flatten().collect();
+        if !complete || !outdated.is_empty() {
+            let numbers: Vec<_> =
+                outdated.iter().map(|&(n, _)| (n as u32).to_be_bytes().to_vec()).collect();
+            self.catch_up(&scope.user_id, &numbers)?;
+            hits = self.look_up(scope, &words)?.1.split_off(index::OLD_SCOPES.len());
         }
 
         let [records, .., members_key, sketches, _, _] = self.keys(&scope.user_id);

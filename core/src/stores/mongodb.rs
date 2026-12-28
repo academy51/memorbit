@@ -108,9 +108,13 @@ impl MongoStore {
         Ok(false)
     }
 
-    /// Indexes what a memorbit from before there was an index has written.
-    fn catch_up(&self, user_id: &str) -> Result<()> {
-        let unindexed = doc! { "user_id": user_id, "scope": null };
+    /// Indexes what an older memorbit has written or indexed in this scope.
+    fn catch_up(&self, scope: &Scope) -> Result<()> {
+        let mut old = vec![Bson::Null];
+        for name in index::OLD_SCOPES {
+            old.extend(index::scope_keys(scope, name).into_iter().map(Bson::Int64));
+        }
+        let unindexed = doc! { "user_id": &scope.user_id, "scope": { "$in": old } };
         let mut found = self.records.find(unindexed).projection(doc! { "history": 0 }).run()?;
         loop {
             let mut updates = Vec::new();
@@ -343,7 +347,7 @@ impl Store for MongoStore {
         embedding: Option<&[f32]>,
         limit: usize,
     ) -> Result<Vec<SearchResult>> {
-        self.catch_up(&scope.user_id)?;
+        self.catch_up(scope)?;
         // A search by words needs only the memories that have one of them.
         let (mut found, totals) = match embedding {
             None => (Numbered::default(), Some(self.totals(scope)?)),
@@ -414,7 +418,7 @@ fn is_duplicate(error: &mongodb::error::Error) -> bool {
 
 /// The same memories as visible, in the form that the index for searches has.
 fn all_in_scope(scope: &Scope) -> Document {
-    doc! { "user_id": &scope.user_id, "scope": { "$in": index::scope_keys(scope, "") }, "found_until": not_expired() }
+    doc! { "user_id": &scope.user_id, "scope": { "$in": index::scope_keys(scope, index::SCOPE) }, "found_until": not_expired() }
 }
 
 fn in_scope(scope: &Scope) -> Document {

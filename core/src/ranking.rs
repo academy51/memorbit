@@ -1,19 +1,14 @@
 //! Backend-independent scoring: BM25 keywords, plus cosine similarity if embedded.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
-
+pub(crate) use crate::words::{count_words, query_words};
 use crate::{Record, SearchResult};
 
 // Starting values, not tuned against a benchmark.
 pub(crate) const VECTOR_WEIGHT: f64 = 0.7;
 pub(crate) const K1: f64 = 1.5;
 pub(crate) const B: f64 = 0.75;
-
-const STOPWORDS: &str = "a an and are as at be been by can could did do does for from had has \
-    have how i in is it its me my of on or our she he should so that the their them they this to \
-    us was we were what when where which who whom why will with would you your";
 
 /// Scores records against a query and returns the best, highest score first.
 ///
@@ -42,44 +37,6 @@ pub fn rank_records(
     results.sort_by(|a, b| b.score.total_cmp(&a.score));
     results.truncate(limit);
     results
-}
-
-/// Splits into lowercase words. Combining marks stay, so Indic words stay whole.
-fn tokenize(text: &str) -> Vec<String> {
-    let folded = text.nfkc().collect::<String>().to_lowercase();
-    folded
-        .split(|c: char| !c.is_alphanumeric() && !is_combining_mark(c))
-        .filter(|word| !word.is_empty())
-        .map(str::to_owned)
-        .collect()
-}
-
-/// The words of a query that are worth looking for, each once.
-pub(crate) fn query_words(query: &str) -> Vec<String> {
-    let stopwords: HashSet<&str> = STOPWORDS.split_whitespace().collect();
-    let mut words = tokenize(query);
-    // A fixed order, so that floating point sums are the same on every run.
-    words.sort();
-    words.dedup();
-    if words.iter().any(|word| !stopwords.contains(word.as_str())) {
-        words.retain(|word| !stopwords.contains(word.as_str()));
-    }
-    words
-}
-
-/// Raise this whenever [`count_words`] would split a text into other words than
-/// before. Indexes that were saved with another number are then made again.
-pub const WORD_RULES: u8 = 1;
-
-/// How often each word occurs in a text, and how many words it has in all.
-pub(crate) fn count_words(text: &str) -> (HashMap<String, u32>, u32) {
-    let mut counts = HashMap::new();
-    let mut total = 0;
-    for word in tokenize(text) {
-        *counts.entry(word).or_default() += 1;
-        total += 1;
-    }
-    (counts, total)
 }
 
 /// Scores one query word at a time. Common words count less, and so does a word
@@ -163,17 +120,4 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     }
     let rest: f32 = a_rest.iter().zip(b_rest).map(|(a, b)| a * b).sum();
     sums.iter().sum::<f32>() + rest
-}
-
-#[cfg(test)]
-mod tests {
-    use super::tokenize;
-
-    #[test]
-    fn tokenize_handles_punctuation_case_and_indic_marks() {
-        assert_eq!(tokenize("Hi, REX-2!"), ["hi", "rex", "2"]);
-        assert_eq!(tokenize("తెలుగు పాటలు"), ["తెలుగు", "పాటలు"]);
-        assert_eq!(tokenize("हिन्दी"), ["हिन्दी"]);
-        assert!(tokenize(" ?! ").is_empty());
-    }
 }

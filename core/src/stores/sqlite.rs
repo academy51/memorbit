@@ -10,7 +10,7 @@ use rusqlite::{
     TransactionBehavior, params,
 };
 
-use super::index::{Member, QuerySketch, Shortlist};
+use super::index::{INDEXED, Member, QuerySketch, Shortlist};
 use super::{index, pack, unpack, upgrades};
 use crate::ranking::{count_words, query_words};
 use crate::{
@@ -54,8 +54,8 @@ CREATE TABLE IF NOT EXISTS memorbit_embedding (
 );
 ";
 
-// See index.rs. A record's number stands for its id, and "indexed" is the version
-// of the record that the index has. It falls behind when an older memorbit, which
+// See index.rs. A record's number stands for its id, and "indexed" tells which
+// version of the record the index has. It falls behind when an older memorbit, which
 // has no index, is still writing. The next search of that user then catches up.
 const SEARCH_INDEX: &str = "
 ALTER TABLE memorbit_records ADD COLUMN number INTEGER;
@@ -90,11 +90,19 @@ CREATE INDEX memorbit_records_user_expiry
     ON memorbit_records (user_id, expires_at) WHERE expires_at IS NOT NULL;
 ";
 
+/// Finds the records that were indexed by other word rules. See INDEXED in index.rs.
+const WORD_RULES_2: &str = "
+DROP INDEX memorbit_records_unindexed;
+CREATE INDEX memorbit_records_unindexed
+    ON memorbit_records (user_id) WHERE indexed IS NOT version * 256 + 2;
+";
+
 /// See upgrades.rs.
-const UPGRADES: [fn(&Transaction<'_>) -> rusqlite::Result<()>; 3] = [
+const UPGRADES: [fn(&Transaction<'_>) -> rusqlite::Result<()>; 4] = [
     create_tables,
     |transaction| transaction.execute_batch(SEARCH_INDEX),
     |transaction| transaction.execute_batch(EXPIRY),
+    |transaction| transaction.execute_batch(WORD_RULES_2),
 ];
 
 const SELECT_CURRENT: &str = "
@@ -198,7 +206,7 @@ fn has_column(connection: &Connection, table: &str, column: &str) -> rusqlite::R
 
 /// Brings the index up to date with a record that was just saved.
 fn index_record(transaction: &Transaction<'_>, id: &str) -> rusqlite::Result<()> {
-    let run = |sql, params: &[&dyn ToSql]| transaction.prepare_cached(sql)?.execute(params);
+    let run = |sql: &str, params: &[&dyn ToSql]| transaction.prepare_cached(sql)?.execute(params);
     let mut find = transaction.prepare_cached(
         "SELECT user_id, agent_id, text, embedding, created_at, number
          FROM memorbit_records WHERE id = ?1",
@@ -221,7 +229,7 @@ fn index_record(transaction: &Transaction<'_>, id: &str) -> rusqlite::Result<()>
     run("DELETE FROM memorbit_words WHERE number = ?1", &[&number])?;
     run("DELETE FROM memorbit_sketches WHERE number = ?1", &[&number])?;
     run(
-        "UPDATE memorbit_records SET number = ?2, indexed = version WHERE id = ?1",
+        &format!("UPDATE memorbit_records SET number = ?2, indexed = {INDEXED} WHERE id = ?1"),
         &[&id, &number],
     )?;
     let key = |word: &str| index::word_key(&user_id, agent_id.as_deref(), word);
@@ -239,18 +247,19 @@ fn index_record(transaction: &Transaction<'_>, id: &str) -> rusqlite::Result<()>
     Ok(())
 }
 
-/// Indexes what an older memorbit has written for this user.
+/// Indexes what an older memorbit has written or indexed for this user.
 fn catch_up(connection: &mut Connection, user_id: &str) -> Result<()> {
-    const UNINDEXED: &str = "FROM memorbit_records WHERE user_id = ?1 AND indexed IS NOT version";
+    let unindexed =
+        format!("FROM memorbit_records WHERE user_id = ?1 AND indexed IS NOT {INDEXED}");
     let found = |connection: &Connection| {
-        connection.prepare_cached(&format!("SELECT 1 {UNINDEXED} LIMIT 1"))?.exists([user_id])
+        connection.prepare_cached(&format!("SELECT 1 {unindexed} LIMIT 1"))?.exists([user_id])
     };
     if !found(connection)? {
         return Ok(());
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let ids: Vec<String> = transaction
-        .prepare(&format!("SELECT id {UNINDEXED} ORDER BY created_at"))?
+        .prepare(&format!("SELECT id {unindexed} ORDER BY created_at"))?
         .query_map([user_id], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
     for id in ids {

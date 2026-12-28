@@ -11,10 +11,8 @@
 use std::collections::HashMap;
 
 use super::index::{Candidate, Member, SKETCHED, Shortlist, rank_candidates, sketch, word_key};
-use crate::ranking::{count_words, query_words};
+use crate::words::{WORD_RULES, count_words, query_words};
 use crate::{Error, Record, Result, SearchResult};
-
-pub use crate::ranking::WORD_RULES;
 
 /// Bytes of a word's key that are kept. Two words of one search share a key by
 /// chance about once in 100,000 searches of 100,000 memories.

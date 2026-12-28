@@ -341,8 +341,21 @@ fn search_uses_words_and_meaning(store: Arc<dyn Store>) {
 /// An index must not change what a search finds. There are few enough records
 /// here that a search by meaning compares all of them too.
 fn search_equals_ranking_every_record(store: Arc<dyn Store>) {
-    const WORDS: [&str; 10] =
-        ["the", "dog", "Dog's", "likes", "red", "blue", "కుక్క", "tea", "and", "rex-2"];
+    const WORDS: [&str; 13] = [
+        "the",
+        "dog",
+        "Dog's",
+        "dogs",
+        "likes",
+        "red",
+        "blue",
+        "కుక్క",
+        "tea",
+        "and",
+        "rex-2",
+        "我养猫",
+        "ชาไทย",
+    ];
     let mut state = 7_u32;
     let mut random = move |below: usize| {
         state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -350,7 +363,7 @@ fn search_equals_ranking_every_record(store: Arc<dyn Store>) {
     };
     for (user, size) in [("words", 0), ("short vectors", 5), ("long vectors", 300)] {
         let mut text = || {
-            let words: Vec<_> = (0..=random(12)).map(|_| WORDS[random(10)]).collect();
+            let words: Vec<_> = (0..=random(12)).map(|_| WORDS[random(WORDS.len())]).collect();
             // Some records have no embedding, from before there was an embedder.
             let embedding = (size > 0 && random(10) > 0)
                 .then(|| (0..size).map(|_| random(2001) as f32 / 1000.0 - 1.0).collect::<Vec<_>>());
@@ -384,7 +397,8 @@ fn search_equals_ranking_every_record(store: Arc<dyn Store>) {
             let all = store.recent(scope, None).unwrap();
             for limit in [1, 5, 1000] {
                 let (query, embedding) = text();
-                for query in [query.as_str(), "the", "red tea red", "nothing"] {
+                for query in [query.as_str(), "the", "red tea red", "liking dogs", "猫", "nothing"]
+                {
                     let found = store.search(scope, query, embedding.as_deref(), limit).unwrap();
                     let expected = rank_records(all.clone(), query, embedding.as_deref(), limit);
                     let ids = |results: &[SearchResult]| -> Vec<_> {

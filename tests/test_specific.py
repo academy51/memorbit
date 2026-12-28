@@ -2,6 +2,7 @@
 
 import runpy
 import sqlite3
+import struct
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -10,7 +11,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
-from conftest import mysql_connect
+from conftest import first_key, mysql_connect
 
 from memorbit import (
     Memory,
@@ -329,6 +330,29 @@ def test_redis_indexes_memories_from_before_the_index(redis_keys, size):
         assert len(found) == 125
 
 
+def test_redis_splits_words_again_that_an_older_memorbit_has_split(redis_keys):
+    url, client, prefix = redis_keys
+    with Memory(RedisStore(url, key_prefix=prefix)) as memory:
+        added = [
+            memory.add(f"dogs {i}", user_id="u1", agent_id="a1" if i % 2 else None).id
+            for i in range(10)
+        ]
+        expected = memory.search("dog 7", user_id="u1", agent_id="a1")
+        user = f"{{{prefix}}}:user:u1:"
+        # Give each memory the entry that the older one made, with no words in it.
+        client.delete(user + "words")
+        for number, id in enumerate(added):
+            key = struct.pack(">q", first_key("u1", "a1" if number % 2 else None))
+            packed = struct.pack(">I", number)
+            client.hset(user + "indexed", id, packed + key)
+            postings = client.hget(user + "words", key + bytes(4)) or b""
+            client.hset(user + "words", key + bytes(4), postings + packed + struct.pack(">I", 2))
+        client.hset(user + "words", "next", len(added))
+        assert memory.search("dog 7", user_id="u1", agent_id="a1") == expected
+        for id in added:
+            assert client.hstrlen(user + "indexed", id) == 4 + 3 * 8
+
+
 def test_redis_index_stays_right_over_many_changes(redis_keys):
     url, client, prefix = redis_keys
     with Memory(RedisStore(url, key_prefix=prefix)) as memory:
@@ -440,6 +464,23 @@ def test_mongodb_indexes_memories_from_before_the_index(mongodb_url):
             )
         time.sleep(max(0, (soon - datetime.now(timezone.utc)).total_seconds()))
         assert len(memory.search("dog brief", user_id="u1", agent_id="a1", limit=30)) == 20
+
+
+def test_mongodb_splits_words_again_that_an_older_memorbit_has_split(mongodb_url):
+    import pymongo
+
+    with (
+        Memory(MongoDBStore(mongodb_url)) as memory,
+        pymongo.MongoClient(mongodb_url) as client,
+    ):
+        for i in range(10):
+            memory.add(f"dogs {i}", user_id="u1", agent_id="a1" if i % 2 else None)
+        expected = memory.search("dog 7", user_id="u1", agent_id="a1")
+        records = client.get_default_database().memorbit_records
+        for agent_id in (None, "a1"):
+            old = {"scope": first_key("u1", agent_id), "words": [], "word_count": 9}
+            records.update_many({"agent_id": agent_id}, {"$set": old})
+        assert memory.search("dog 7", user_id="u1", agent_id="a1") == expected
 
 
 def test_mongodb_searches_do_not_read_every_memory(mongodb_url):

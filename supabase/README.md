@@ -47,7 +47,8 @@ your project's connection string is enough, and nobody else can read the tables.
 - Agents are a filter, not a barrier. Users can read the memories of all their own
   agents, including any original messages you chose to keep.
 - This search ranks a little differently from memorbit's own, so scores from the
-  two cannot be compared. It understands English word endings.
+  two cannot be compared. It understands English word
+  endings, but unlike memorbit's own search it does not split Chinese, Japanese or Thai.
 - Search compares the query with each of the user's memories, which is exact. With
   10,000 memories of 1,536 numbers each it took about 120 ms on a small machine.
 

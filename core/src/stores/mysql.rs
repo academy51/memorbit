@@ -9,7 +9,7 @@ use mysql::{
     SslOpts, TxOpts, params,
 };
 
-use super::index::{Member, QuerySketch, Shortlist};
+use super::index::{INDEXED, Member, QuerySketch, Shortlist};
 use super::{index, pack, unpack, upgrades};
 use crate::ranking::{count_words, query_words};
 use crate::{
@@ -60,8 +60,8 @@ const TABLES: [&str; 3] = [
         dimensions INTEGER UNSIGNED NOT NULL
     ) ENGINE = InnoDB CHARACTER SET utf8mb4 COLLATE COLLATION",
 ];
-/// See index.rs. A record's number stands for its id, and "indexed" is the version
-/// of the record that the index has. It falls behind when an older memorbit, which
+/// See index.rs. A record's number stands for its id, and "indexed" tells which
+/// version of the record the index has. It falls behind when an older memorbit, which
 /// has no index, is still writing. The next search of that user then catches up.
 const SEARCH_INDEX: [&str; 3] = [
     "ALTER TABLE memorbit_records
@@ -92,9 +92,15 @@ const EXPIRY: &str = "
         ADD COLUMN expires_at DATETIME(6),
         ADD INDEX memorbit_records_expiry (expires_at),
         ADD INDEX memorbit_records_user_expiry (user_id, expires_at)";
+/// Finds the records that were indexed by other word rules. See INDEXED in index.rs.
+/// The older column stays, for an older memorbit that is still running.
+const WORD_RULES_2: &str = "
+    ALTER TABLE memorbit_records
+        ADD COLUMN unindexed_2 INTEGER AS (IF(indexed <=> version * 256 + 2, NULL, 1)) VIRTUAL,
+        ADD INDEX memorbit_records_unindexed_2 (user_id, unindexed_2)";
 /// See upgrades.rs. MySQL cannot undo a change to a table, so an upgrade that was
 /// cut short runs again from the start and has to pass over what is already there.
-const UPGRADES: [&[&str]; 3] = [&TABLES, &SEARCH_INDEX, &[EXPIRY]];
+const UPGRADES: [&[&str]; 4] = [&TABLES, &SEARCH_INDEX, &[EXPIRY], &[WORD_RULES_2]];
 
 const SELECT_CURRENT: &str = "
 SELECT number, id, user_id, agent_id, text, source, metadata, embedding, created_at,
@@ -306,10 +312,10 @@ fn unindex(connection: &mut impl Queryable, number: i64) -> Result<()> {
     Ok(connection.exec_drop("DELETE FROM memorbit_sketches WHERE number = ?", (number,))?)
 }
 
-/// Indexes what an older memorbit has written for this user.
+/// Indexes what an older memorbit has written or indexed for this user.
 fn catch_up(connection: &mut PooledConn, user_id: &str) -> Result<()> {
     const BATCH: usize = 500;
-    let any = "SELECT 1 FROM memorbit_records WHERE user_id = ? AND unindexed = 1 LIMIT 1";
+    let any = "SELECT 1 FROM memorbit_records WHERE user_id = ? AND unindexed_2 = 1 LIMIT 1";
     if connection.exec_first::<u8, _, _>(any, (user_id,))?.is_none() {
         return Ok(());
     }
@@ -318,7 +324,7 @@ fn catch_up(connection: &mut PooledConn, user_id: &str) -> Result<()> {
             let mut transaction = connection.start_transaction(TxOpts::default())?;
             let rows: Vec<Row> = transaction.exec(
                 "SELECT number, user_id, agent_id, text, embedding, created_at, indexed
-                 FROM memorbit_records WHERE user_id = ? AND unindexed = 1
+                 FROM memorbit_records WHERE user_id = ? AND unindexed_2 = 1
                  ORDER BY number LIMIT ? FOR UPDATE",
                 (user_id, BATCH),
             )?;
@@ -343,7 +349,7 @@ fn catch_up(connection: &mut PooledConn, user_id: &str) -> Result<()> {
                 index_records(&mut transaction, &records)?;
                 let numbers: Vec<_> = records.iter().map(|r| r.number.to_string()).collect();
                 transaction.query_drop(format!(
-                    "UPDATE memorbit_records SET indexed = version WHERE number IN ({})",
+                    "UPDATE memorbit_records SET indexed = {INDEXED} WHERE number IN ({})",
                     numbers.join(",")
                 ))?;
             }
@@ -392,11 +398,14 @@ impl Store for MySqlStore {
         retry(|| {
             let mut transaction = connection.start_transaction(TxOpts::default())?;
             transaction.exec_drop(
-                "INSERT INTO memorbit_records
-                    (id, user_id, agent_id, text, source, metadata, embedding, created_at,
-                     updated_at, version, valid_from, indexed, expires_at)
-                 VALUES (:id, :user_id, :agent_id, :text, :source, :metadata, :embedding,
-                     :created_at, :updated_at, :version, :valid_from, :version, :expires_at)",
+                format!(
+                    "INSERT INTO memorbit_records
+                        (id, user_id, agent_id, text, source, metadata, embedding, created_at,
+                         updated_at, version, valid_from, indexed, expires_at)
+                     VALUES (:id, :user_id, :agent_id, :text, :source, :metadata, :embedding,
+                         :created_at, :updated_at, :version, :valid_from, {}, :expires_at)",
+                    INDEXED.replace("version", ":version")
+                ),
                 &params,
             )?;
             let number = transaction.last_insert_id().unwrap_or_default().cast_signed();
@@ -468,11 +477,15 @@ impl Store for MySqlStore {
                 )?;
             }
             transaction.exec_drop(
-                "UPDATE memorbit_records SET
-                    text = :text, source = :source, metadata = :metadata, embedding = :embedding,
-                    updated_at = :updated_at, version = :version, valid_from = :valid_from,
-                    indexed = IF(:reindex, :version, indexed), expires_at = :expires_at
-                 WHERE id = :id",
+                format!(
+                    "UPDATE memorbit_records SET
+                        text = :text, source = :source, metadata = :metadata,
+                        embedding = :embedding, updated_at = :updated_at, version = :version,
+                        valid_from = :valid_from, indexed = IF(:reindex, {}, indexed),
+                        expires_at = :expires_at
+                     WHERE id = :id",
+                    INDEXED.replace("version", ":version")
+                ),
                 params! {
                     "id" => &current.id,
                     "text" => &current.text,

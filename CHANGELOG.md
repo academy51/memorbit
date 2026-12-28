@@ -8,6 +8,9 @@ Changes that users will notice, newest first. Versions follow
 - A Node.js package with TypeScript types, on the same core and the same databases.
 - Searches in DynamoDB and Cosmos DB read small index entries and the likely matches,
   not all of a user's memories. Tables that hold memories already are indexed when opened.
+- Searches by words find other forms of a word, such as "dog" for "dogs", and work in
+  Chinese, Japanese, Korean and Thai. Memories you already have are indexed again at each
+  user's next search. Stop processes with an older version before you upgrade.
 
 ## 0.0.1 (2026-12-28)
 

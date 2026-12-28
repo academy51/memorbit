@@ -531,12 +531,14 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<MongoDBStore>()?;
     module.add_class::<custom::PyChanges>()?;
     module.add_function(wrap_pyfunction!(custom::rank_records, module)?)?;
+    module.add_function(wrap_pyfunction!(custom::count_words, module)?)?;
+    module.add_function(wrap_pyfunction!(custom::query_words, module)?)?;
     module.add_function(wrap_pyfunction!(custom::revise, module)?)?;
     module.add_function(wrap_pyfunction!(packed::pack_entry, module)?)?;
     module.add_function(wrap_pyfunction!(packed::shortlist_size, module)?)?;
     module.add_function(wrap_pyfunction!(packed::shortlist, module)?)?;
     module.add_function(wrap_pyfunction!(packed::rank_shortlist, module)?)?;
-    module.add("WORD_RULES", core::stores::packed::WORD_RULES)?;
+    module.add("WORD_RULES", core::words::WORD_RULES)?;
     module.add("ModelError", module.py().get_type::<ModelError>())?;
     module.add("StorageError", module.py().get_type::<StorageError>())
 }

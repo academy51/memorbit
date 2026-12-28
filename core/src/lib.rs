@@ -17,6 +17,8 @@ mod memory;
 mod ranking;
 mod store;
 pub mod stores;
+#[doc(hidden)] // Public only for the stores written in Python.
+pub mod words;
 
 pub use error::{BoxError, Error, Result};
 pub use learn::{Learned, Merged, Message, SkipReason, Skipped};

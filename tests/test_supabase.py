@@ -42,6 +42,7 @@ def test_migrations_make_the_same_tables_as_memorbit():
             "postgres_upgrades.sql",
             "postgres_search_index.sql",
             "postgres_expiry.sql",
+            "postgres_word_rules_2.sql",
         )
     ]
     assert [text for text in map(Path.read_text, MIGRATIONS) if text in ours] == ours

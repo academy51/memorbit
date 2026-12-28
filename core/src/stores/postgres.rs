@@ -9,7 +9,8 @@ use postgres::{Client, Config, GenericClient, Row};
 use postgres_native_tls::MakeTlsConnector;
 use r2d2_postgres::{PostgresConnectionManager, r2d2};
 
-use super::{index, upgrades};
+use super::index::{self, INDEXED};
+use super::upgrades;
 use crate::ranking::{self, count_words, query_words};
 use crate::{
     Changes, EmbeddingModel, Error, Metadata, Record, Result, Revision, Scope, SearchResult, Store,
@@ -17,10 +18,11 @@ use crate::{
 
 /// See upgrades.rs. Each entry ends by saving its version in memorbit_upgrades.
 /// Supabase projects run the same SQL from supabase/migrations.
-const UPGRADES: [&str; 3] = [
+const UPGRADES: [&str; 4] = [
     concat!(include_str!("postgres.sql"), include_str!("postgres_upgrades.sql")),
     include_str!("postgres_search_index.sql"),
     include_str!("postgres_expiry.sql"),
+    include_str!("postgres_word_rules_2.sql"),
 ];
 const SELECT_CURRENT: &str = "
 SELECT id, user_id, agent_id, text, source, metadata::text AS metadata, embedding,
@@ -108,13 +110,15 @@ impl PostgresStore {
         Ok(Self { pool, pgvector })
     }
 
-    /// Indexes what an older memorbit has written for this user.
+    /// Indexes what an older memorbit has written or indexed for this user.
     fn catch_up(&self, user_id: &str) -> Result<()> {
         const BATCH: usize = 1000;
         loop {
             let rows = self.run(
-                "SELECT id, version, text, embedding FROM memorbit_records
-                 WHERE user_id = $1 AND indexed IS DISTINCT FROM version LIMIT $2",
+                &format!(
+                    "SELECT id, version, text, embedding FROM memorbit_records
+                     WHERE user_id = $1 AND indexed IS DISTINCT FROM {INDEXED} LIMIT $2"
+                ),
                 &[(&user_id, Type::TEXT), (&(BATCH as i64), Type::INT8)],
             )?;
             let (mut ids, mut versions, mut words, mut sketches) = (vec![], vec![], vec![], vec![]);
@@ -129,11 +133,13 @@ impl PostgresStore {
             }
             // A record that has changed since is left for the next search.
             self.run(
-                "UPDATE memorbit_records r SET
-                    indexed = r.version, words = new.words::bigint[],
-                    word_count = cardinality(new.words::bigint[]), sketch = new.sketch::varbit
-                 FROM unnest($1, $2, $3, $4) AS new (id, version, words, sketch)
-                 WHERE r.id = new.id AND r.version = new.version",
+                &format!(
+                    "UPDATE memorbit_records SET
+                        indexed = {INDEXED}, words = new_words::bigint[],
+                        word_count = cardinality(new_words::bigint[]), sketch = new_sketch::varbit
+                     FROM unnest($1, $2, $3, $4) AS new (read_id, read_version, new_words, new_sketch)
+                     WHERE id = read_id AND version = read_version"
+                ),
                 &[
                     (&ids, Type::TEXT_ARRAY),
                     (&versions, Type::INT4_ARRAY),
@@ -275,8 +281,8 @@ fn search_sql(by_meaning: bool, pgvector: Option<&str>) -> String {
         SELECT u.unindexed, found.*
         FROM (
             SELECT EXISTS (
-                SELECT FROM memorbit_records r
-                WHERE r.user_id = $1 AND r.indexed IS DISTINCT FROM r.version
+                SELECT FROM memorbit_records
+                WHERE user_id = $1 AND indexed IS DISTINCT FROM {INDEXED}
             ) AS unindexed
         ) u LEFT JOIN (
             SELECT * FROM (
@@ -291,11 +297,14 @@ fn search_sql(by_meaning: bool, pgvector: Option<&str>) -> String {
 impl Store for PostgresStore {
     fn insert(&self, record: &Record) -> Result<()> {
         self.run(
-            "INSERT INTO memorbit_records
-                (id, user_id, agent_id, text, metadata, embedding, created_at, updated_at,
-                 version, valid_from, source, indexed, words, word_count, sketch, expires_at)
-             VALUES ($1, $2, $3, $4, $5::json, $6, $7, $8, $9, $10, $11, $9, $12,
-                 cardinality($12), $13::varbit, $14)",
+            &format!(
+                "INSERT INTO memorbit_records
+                    (id, user_id, agent_id, text, metadata, embedding, created_at, updated_at,
+                     version, valid_from, source, indexed, words, word_count, sketch, expires_at)
+                 VALUES ($1, $2, $3, $4, $5::json, $6, $7, $8, $9, $10, $11, {}, $12,
+                     cardinality($12), $13::varbit, $14)",
+                INDEXED.replace("version", "$9")
+            ),
             &[
                 (&record.id, Type::TEXT),
                 (&record.user_id, Type::TEXT),
@@ -375,11 +384,14 @@ impl Store for PostgresStore {
             )?;
         }
         transaction.query_typed(
-            "UPDATE memorbit_records SET
-                text = $2, metadata = $3::json, embedding = $4, updated_at = $5, version = $6,
-                valid_from = $7, source = $8, indexed = $6, words = $9,
-                word_count = cardinality($9), sketch = $10::varbit, expires_at = $11
-             WHERE id = $1",
+            &format!(
+                "UPDATE memorbit_records SET
+                    text = $2, metadata = $3::json, embedding = $4, updated_at = $5, version = $6,
+                    valid_from = $7, source = $8, indexed = {}, words = $9,
+                    word_count = cardinality($9), sketch = $10::varbit, expires_at = $11
+                 WHERE id = $1",
+                INDEXED.replace("version", "$6")
+            ),
             &[
                 (&current.id, Type::TEXT),
                 (&current.text, Type::TEXT),

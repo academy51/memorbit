@@ -9,9 +9,9 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
-from cloud_servers import CLOUD_SERVERS
+from cloud_servers import CLOUD_SERVERS, ElasticsearchServer, OpenSearchServer
 
-from memorbit import InMemoryStore, Memory, Scope
+from memorbit import InMemoryStore, Memory, Scope, _search_engine
 from memorbit._core import rank_records
 
 
@@ -77,6 +77,26 @@ def test_forgetting_leaves_nothing_behind(server, place, memory):
     assert memory.forget(added.id, user_id="u1", agent_id="a1")
     assert memory.forget_user(user_id="u1") == 1
     assert server.everything(place) == []
+
+
+def test_search_engines_split_the_texts_of_an_older_memorbit(server, place):
+    if not isinstance(server, (ElasticsearchServer, OpenSearchServer)):
+        pytest.skip("only for Elasticsearch and OpenSearch")
+    with pytest.MonkeyPatch.context() as patch:
+        # An older memorbit knew nothing of these fields.
+        old = {k: v for k, v in _search_engine._PROPERTIES.items() if not k.startswith("word")}
+        patch.setattr(_search_engine, "_PROPERTIES", old)
+        patch.setattr(_search_engine, "_word_fields", lambda text: {})
+        patch.setattr(_search_engine, "_PAGE", 2)
+        memory = Memory(server.open(place))
+        for i in range(5):
+            memory.add(f"dogs {i}", user_id="u1", agent_id="a1" if i % 2 else None)
+    with pytest.raises(ValueError, match="create_index"):
+        server.open(place, create=False)
+    memory = Memory(server.open(place))
+    assert len(memory.search("dog", user_id="u1", agent_id="a1")) == 5
+    assert all("dog" in item["words"].split() for item in server.everything(place))
+    assert len(Memory(server.open(place, create=False)).search("dog", user_id="u1")) == 3
 
 
 def test_expired_memories_are_hidden_and_then_deleted(server, place, store, memory):

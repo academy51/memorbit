@@ -6,16 +6,18 @@ public benchmark of long chat histories under the MIT licence.
 
 | Out of 470 questions | Words only | Words and meaning |
 | --- | --- | --- |
-| **Chats:** at least one with the answer in the top 5 | 95.1% | **98.1%** |
-| **Chats:** all of those needed in the top 5 | 82.1% | **89.6%** |
-| **Chats:** all of those needed in the top 10 | 89.1% | **96.4%** |
-| **Messages:** at least one with the answer in the top 5 | 79.1% | **84.5%** |
-| **Messages:** all of those needed in the top 5 | 54.9% | **56.4%** |
-| **Messages:** all of those needed in the top 10 | 68.9% | **75.5%** |
+| **Chats:** at least one with the answer in the top 5 | 96.4% | **98.1%** |
+| **Chats:** all of those needed in the top 5 | 84.9% | **89.6%** |
+| **Chats:** all of those needed in the top 10 | 90.6% | **96.4%** |
+| **Messages:** at least one with the answer in the top 5 | 82.3% | **84.5%** |
+| **Messages:** all of those needed in the top 5 | 58.1% | **56.4%** |
+| **Messages:** all of those needed in the top 10 | 71.3% | **75.5%** |
 
 Many questions need facts from several chats, which is why finding *all* of them is
-harder. By chance alone, these percentages can be off by up to about 5 points, so
-the 1.5 point gain in the fifth row means little.
+harder. By chance alone, these percentages can be off by up to about 5 points.
+
+"Words only" was measured again after searches learned to match forms of a word, which
+raised it by 1 to 3 points in most rows. "Words and meaning" is from before that change.
 
 **What to take from it:** pass an embedder if you can, and give your model about 10
 memories instead of the usual 5 when a question may need several.
@@ -26,12 +28,46 @@ All the chats needed, in the top 5:
 
 | Kind | Questions | Words only | Words and meaning |
 | --- | --- | --- | --- |
-| Something the user said | 64 | 100% | 100% |
+| Something the user said | 64 | 98.4% | 100% |
 | Something the assistant said | 56 | 100% | 100% |
-| A fact that changed later | 72 | 98.6% | 100% |
-| A preference that is only implied | 30 | 66.7% | 96.7% |
-| Dates and order of events | 127 | 77.2% | 83.5% |
-| Facts spread over several chats | 121 | 63.6% | 77.7% |
+| A fact that changed later | 72 | 97.2% | 100% |
+| A preference that is only implied | 30 | 76.7% | 96.7% |
+| Dates and order of events | 127 | 78.7% | 83.5% |
+| Facts spread over several chats | 121 | 71.9% | 77.7% |
+
+## Other languages
+
+How often a search by words alone finds the sentence with the answer among the first 5,
+out of 1,190 questions for each language:
+
+| Language | memorbit 0.0.1, exact words | Now |
+| --- | --- | --- |
+| English | 88.4% | **90.5%** |
+| Chinese | 9.7% | **90.3%** |
+| Japanese | 20.4% | **86.2%** |
+| Thai | 15.0% | **75.9%** |
+| Korean | 78.8% | **90.2%** |
+| Arabic | 73.8% | **83.4%** |
+| Russian | 74.9% | **86.3%** |
+| Hindi | 82.9% | **87.5%** |
+| Greek | 79.5% | **85.5%** |
+| Spanish | 85.1% | **85.7%** |
+| German | 77.8% | **79.6%** |
+| Turkish | 76.6% | **77.0%** |
+| Vietnamese | 91.1% | **91.1%** |
+
+- **Chinese, Japanese, Thai and Korean** are split into characters and pairs of
+  neighbours. Splitting them with a dictionary (ICU) was tried too, and did no better.
+- **Arabic, Russian, Hindi, Greek and English** words are cut down to a stem.
+- **Spanish, German and Turkish** get the English rules, which help a little. With rules
+  of their own they would gain about 2 to 5 points more, but memorbit can't tell the
+  language of a short text reliably.
+
+Compare the columns, not the languages: the texts and their sentences differ. Except for
+Japanese ([JSQuAD](https://github.com/yahoojapan/JGLUE)) and Korean
+([KorQuAD](https://korquad.github.io)), these are the same questions, translated
+([XQuAD](https://github.com/google-deepmind/xquad)). They are about encyclopedia texts,
+not chats.
 
 ## What these numbers don't say
 

@@ -721,11 +721,15 @@ SQLite, Postgres, MySQL and MariaDB databases remember their version in a table
 called `memorbit_upgrades`. When a newer memorbit opens one, it makes the missing
 changes first and keeps your memories. Processes that start together take turns.
 The changes are quick, but the first search for each user afterwards indexes that
-user's memories, once. For 10,000 memories this took 0.4 to 3 seconds.
+user's memories, once. For 10,000 memories this took 0.5 to 5 seconds. It happens again
+when a new version splits text into words in a better way.
 
-Redis and MongoDB have no tables to change. Memories saved there before memorbit had
-an index are indexed the same way. Stop every process with the older version first,
-because it would change memories without changing the index.
+Redis, MongoDB, Elasticsearch and OpenSearch have no tables to change. Memories that an
+older version saved there are indexed the same way.
+
+Stop every process with the older version first. In Elasticsearch and OpenSearch,
+searches would miss what it changes. In the others, searches get slow while both run,
+and the older version may find less.
 
 - Make a backup first. There is no way back to the older version: a memorbit that
   is older than the database refuses to open it.
@@ -786,8 +790,14 @@ let found = memory.search("Any peanuts in this?", &sam, 5)?;
   a short form of their vectors (from 256 numbers up), and can miss one. Among
   33,000 short messages it found 99.8% of the true top 5. In-memory search misses
   none.
-- Word search has no stemming ("dogs" does not match "dog"), ignores common
-  English words, and does not split Chinese, Japanese or Thai into words.
+- Word search finds forms of a word ("dogs" finds "dog") in English, Russian, Greek,
+  Arabic, Hindi, Armenian and Tamil. Other languages in Latin letters get the English
+  rules, which cover endings such as a plural "s". The rest, such as Telugu and Hebrew,
+  match exact words only. Only English has a list of common words to ignore.
+- Chinese, Japanese, Korean, Thai, Lao, Khmer and Burmese are matched by single
+  characters and pairs of neighbours, not by dictionary words. That finds
+  [about as much](https://github.com/academy51/memorbit/blob/main/docs/quality.md#other-languages),
+  but takes more index space, and now and then a pair matches across two words.
 - The balance between word and meaning scores is a starting guess, not tuned. See
   [how well search does](https://github.com/academy51/memorbit/blob/main/docs/quality.md)
   on a public benchmark.

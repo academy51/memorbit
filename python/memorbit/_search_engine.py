@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from abc import abstractmethod
 from datetime import datetime
 from typing import Any
 
-from ._core import rank_records
+from ._core import WORD_RULES, count_words, query_words, rank_records
 from ._models import EmbeddingModel, Record, Revision, Scope, SearchResult
 from ._versioned import (
     Current,
@@ -23,6 +24,10 @@ from ._versioned import (
 # One document holds a memory with its replaced versions, in "history", because
 # these databases change only one document as a single step.
 #
+# "words" is the text as memorbit splits it, so that the index picks what the ranking
+# then finds. "word_rules" is the version of the way it was split. The next search of a
+# user brings the words of their memories up to date.
+#
 # "embedding" is the exact vector. "vector" is a copy for the index, which may
 # round it. It is mapped once the number of dimensions is known.
 
@@ -35,6 +40,8 @@ _PROPERTIES = {
     "agent_id": _KEYWORD,
     "created_at": _LONG,
     "text": {"type": "text"},
+    "words": {"type": "text", "analyzer": "whitespace"},
+    "word_rules": _LONG,
     "source": _STORED,
     "metadata": _STORED,
     "embedding": _STORED,
@@ -47,6 +54,7 @@ _PROPERTIES = {
 }
 _PAGE = 1000
 _MOST_RESULTS = 10_000  # The servers' own limit for one search.
+_MOST_WORDS = 1000  # The servers may refuse a query with more than 1,024.
 _CANDIDATES = 200
 _CONFLICT = 409
 
@@ -62,6 +70,7 @@ class SearchEngineStore(VersionedStore):
             (self._embedding_index, {"name": _STORED, "dimensions": _LONG}),
         ):
             if self._call("HEAD", f"/{name}", accept=(404,))[0] != 404:
+                self._add_fields(name, properties, create_index)
                 continue
             if not create_index:
                 raise ValueError(f"the index {name} does not exist")
@@ -73,6 +82,25 @@ class SearchEngineStore(VersionedStore):
             # Another process may have created it in the meantime.
             if status == 400 and "resource_already_exists" not in str(answer):
                 raise RuntimeError(f"could not create the index {name}: {answer}")
+
+    def _add_fields(self, name: str, properties: dict[str, Any], allowed: bool) -> None:
+        """Add the fields that an index from an older memorbit doesn't have."""
+        _, answer = self._call("GET", f"/{name}/_mapping")
+        # An alias answers with the name of the index behind it.
+        known = [index["mappings"].get("properties", {}) for index in answer.values()]
+        missing = {
+            field: mapping
+            for field, mapping in properties.items()
+            if any(field not in fields for fields in known)
+        }
+        if not missing:
+            return
+        if not allowed:
+            raise ValueError(
+                f"the index {name} lacks the fields {', '.join(missing)}. Connect once with "
+                "create_index turned on, as a user who may change the index"
+            )
+        self._call("PUT", f"/{name}/_mapping", body={"properties": missing})
 
     @abstractmethod
     def _call(
@@ -176,9 +204,11 @@ class SearchEngineStore(VersionedStore):
         self, scope: Scope, query: str, embedding: list[float] | None, limit: int
     ) -> list[SearchResult]:
         """Let the index pick candidates, then rank those as the other stores do."""
+        self._catch_up(scope.user_id)
         count = min(max(limit, _CANDIDATES), _MOST_RESULTS)
         visible = _visible(scope)
-        words = {"bool": {"must": {"match": {"text": query}}, "filter": visible}}
+        match = {"match": {"words": " ".join(query_words(query)[:_MOST_WORDS])}}
+        words = {"bool": {"must": match, "filter": visible}}
         hits = self._hits({"query": words, "size": count})
         if embedding and any(embedding):
             hits += self._hits(
@@ -186,6 +216,29 @@ class SearchEngineStore(VersionedStore):
             )
         found = {hit["_id"]: _to_record(hit["_source"]) for hit in hits}
         return rank_records(newest_first(list(found.values())), query, embedding, limit)
+
+    def _catch_up(self, user_id: str) -> None:
+        """Split the texts again that an older memorbit has split, or never did."""
+        outdated = {
+            "bool": {
+                "filter": {"term": {"user_id": user_id}},
+                "must_not": {"term": {"word_rules": WORD_RULES}},
+            }
+        }
+        body = {"query": outdated, "size": _PAGE, "_source": ["text"], "seq_no_primary_term": True}
+        while hits := self._hits(body):
+            lines: list[dict[str, Any]] = []
+            for hit in hits:
+                # If the memory has changed since, the next round looks at it again.
+                unchanged = {"if_seq_no": hit["_seq_no"], "if_primary_term": hit["_primary_term"]}
+                lines.append({"update": {"_id": hit["_id"], **unchanged}})
+                lines.append({"doc": _word_fields(hit["_source"]["text"])})
+            text = "".join(json.dumps(line) + "\n" for line in lines)
+            path = f"/{self._index}/_bulk"
+            _, answer = self._call("POST", path, params={"refresh": "true"}, body=text)
+            for item in answer["items"]:
+                if item["update"]["status"] not in (200, 404, _CONFLICT):
+                    raise RuntimeError(f"could not index the memories: {item}")
 
     def _hits(self, body: dict[str, Any]) -> list[dict[str, Any]]:
         _, answer = self._call(
@@ -241,7 +294,18 @@ class SearchEngineStore(VersionedStore):
         # A vector of zeros has no direction, and the index refuses it.
         vector = record.embedding if record.embedding and any(record.embedding) else None
         expires_at = record.expires_at and to_micros(record.expires_at)
-        return {**version_fields(record), "expires_at": expires_at, "vector": vector}
+        return {
+            **version_fields(record),
+            **_word_fields(record.text),
+            "expires_at": expires_at,
+            "vector": vector,
+        }
+
+
+def _word_fields(text: str) -> dict[str, Any]:
+    counts, _ = count_words(text)
+    words = " ".join(word for word, count in counts.items() for _ in range(count))
+    return {"words": words, "word_rules": WORD_RULES}
 
 
 def _visible(scope: Scope) -> dict[str, Any]:

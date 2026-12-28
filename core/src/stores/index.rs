@@ -3,7 +3,9 @@
 //!
 //! **Words.** For each word of a text, the stores save a number made from the
 //! user and the word. Looking one up finds the records of that user with that
-//! word, and other users' records cost nothing.
+//! word, and other users' records cost nothing. Which words a text has can change with
+//! a new memorbit, see [`WORD_RULES`](crate::words::WORD_RULES). Then the next search
+//! of each user indexes their records again.
 //!
 //! **Sketches.** A sketch has one bit for each number of an embedding: whether it
 //! is above zero. The share of bits that differ between two sketches gives a
@@ -24,6 +26,22 @@ use crate::{Record, Scope, SearchResult};
 /// Shorter embeddings are quick to compare in full, and their sketches say little.
 /// Longer ones than any model makes today would not fit in a database index.
 pub(super) const SKETCHED: std::ops::RangeInclusive<usize> = 256..=4096;
+
+/// What the column "indexed" holds for a record that the index is up to date with: its
+/// version, and WORD_RULES. The first word rules saved the version alone.
+///
+/// An older memorbit may still be writing to the same database. It takes these records
+/// for out of date and indexes them in its own way, and then this one does it again. So
+/// while both run, searches are slow but right.
+pub(super) const INDEXED: &str = "version * 256 + 2";
+
+/// Stands for all records in a scope, where a word would be. In stores that have no
+/// column "indexed", this also tells which word rules a record was indexed by.
+#[cfg(any(feature = "mongodb", feature = "redis"))]
+pub(super) const SCOPE: &str = " 2";
+/// The same for each of the word rules before.
+#[cfg(any(feature = "mongodb", feature = "redis"))]
+pub(super) const OLD_SCOPES: [&str; 1] = [""];
 
 /// A number for a word in the memories of one user, or of one of their agents.
 ///
@@ -99,7 +117,7 @@ fn differing_bits(a: &[u8], b: &[u8]) -> u32 {
 /// What a store without tables saves with a record.
 #[cfg(any(feature = "mongodb", feature = "redis"))]
 pub(super) struct Entry {
-    /// The key of the empty word, which every record in the same scope has.
+    /// The key of [`SCOPE`].
     pub scope: i64,
     /// The key of each word, and how often it occurs.
     pub words: Vec<(i64, u32)>,
@@ -113,7 +131,7 @@ impl Entry {
         let key = |word: &str| word_key(&record.user_id, record.agent_id.as_deref(), word);
         let (counts, word_count) = count_words(&record.text);
         Self {
-            scope: key(""),
+            scope: key(SCOPE),
             words: counts.iter().map(|(word, &count)| (key(word), count)).collect(),
             word_count,
             sketch: record.embedding.as_deref().and_then(sketch),
@@ -242,4 +260,16 @@ fn top(mut scored: Vec<(f64, Candidate)>, count: usize) -> Vec<(f64, Candidate)>
     }
     scored.sort_unstable_by(order);
     scored
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{INDEXED, SCOPE};
+    use crate::words::WORD_RULES;
+
+    #[test]
+    fn the_index_knows_the_word_rules() {
+        assert_eq!(INDEXED, format!("version * 256 + {WORD_RULES}"));
+        assert_eq!(SCOPE, format!(" {WORD_RULES}"));
+    }
 }

@@ -14,7 +14,7 @@ from conftest import mysql_connect, mysql_database
 from memorbit import Memory, MySQLStore, PostgresStore, SQLiteStore, StorageError
 
 ROOT = Path(__file__).parent.parent
-VERSION = 3
+VERSION = 4
 OLD_ROWS = """
 INSERT INTO memorbit_records
     (id, user_id, agent_id, text, metadata, created_at, updated_at, version, valid_from)
@@ -168,6 +168,22 @@ def test_search_sees_what_an_older_memorbit_still_writes(database):
             assert [result.record.text for result in found] == texts
         database.run("DELETE FROM memorbit_records WHERE id = 'm3'")
         assert memory.search("tea", user_id="sam") == []
+
+
+def test_words_split_by_an_older_memorbit_are_split_again(database):
+    """Older ones save the record's version alone in "indexed", and other words."""
+    with Memory(database.open_store()) as memory:
+        for i in range(3):
+            memory.add(f"Has {i} dogs", user_id="sam", agent_id="a" if i else None)
+        expected = memory.search("dog", user_id="sam", agent_id="a")
+        assert len(expected) == 3
+        database.run("UPDATE memorbit_records SET indexed = version")
+        if database.name == "postgres":
+            database.run("UPDATE memorbit_records SET words = '{1,2,3}', word_count = 9")
+        else:
+            database.run("UPDATE memorbit_words SET word = word + 1")
+            database.run("UPDATE memorbit_sketches SET words = 9")
+        assert memory.search("dog", user_id="sam", agent_id="a") == expected
 
 
 def test_an_upgrade_that_was_cut_short_runs_again(database):
