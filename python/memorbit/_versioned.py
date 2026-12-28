@@ -65,14 +65,14 @@ class VersionedStore(CustomStore):
             revision = found.record.revise(changes)
             if self._save(found, revision):
                 return revision.current
-            _pause()
+            pause()
         return None
 
     def delete(self, id: str, scope: Scope) -> bool:
         while found := self._find(id, scope):
             if self._remove(found):
                 return True
-            _pause()
+            pause()
         return False
 
     def _delete_if_expired(self, id: str, scope: Scope, now: datetime) -> bool:
@@ -80,7 +80,7 @@ class VersionedStore(CustomStore):
         while (found := self._find(id, scope)) and is_expired(found.record, now):
             if self._remove(found):
                 return True
-            _pause()
+            pause()
         return False
 
     def _find_lasting(self, id: str, scope: Scope) -> Current | None:
@@ -93,7 +93,7 @@ class VersionedStore(CustomStore):
         return self._read(id, scope) if re.fullmatch("[0-9a-f]{32}", id) else None
 
 
-def _pause() -> None:
+def pause() -> None:
     time.sleep(random.uniform(0, 0.02))
 
 
@@ -162,11 +162,15 @@ def read_replaced(fields: dict[str, Any], current: Record) -> Record:
 
 
 def pack_vector(vector: list[float]) -> str:
-    return b64encode(pack(f"<{len(vector)}f", *vector)).decode()
+    return b64encode(pack_bytes(vector)).decode()
 
 
-def unpack_vector(text: str) -> list[float]:
-    data = b64decode(text)
+def pack_bytes(vector: list[float]) -> bytes:
+    return pack(f"<{len(vector)}f", *vector)
+
+
+def unpack_vector(saved: str | bytes) -> list[float]:
+    data = b64decode(saved) if isinstance(saved, str) else saved
     return list(unpack(f"<{len(data) // 4}f", data))
 
 

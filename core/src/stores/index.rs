@@ -23,7 +23,7 @@ use crate::{Record, Scope, SearchResult};
 
 /// Shorter embeddings are quick to compare in full, and their sketches say little.
 /// Longer ones than any model makes today would not fit in a database index.
-const SKETCHED: std::ops::RangeInclusive<usize> = 256..=4096;
+pub(super) const SKETCHED: std::ops::RangeInclusive<usize> = 256..=4096;
 
 /// A number for a word in the memories of one user, or of one of their agents.
 ///

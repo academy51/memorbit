@@ -6,6 +6,7 @@ an index, a table or a database with a throwaway name.
 
 import os
 import uuid
+from base64 import b64decode, b64encode
 from contextlib import contextmanager
 
 import pytest
@@ -97,7 +98,22 @@ class DynamoDBServer(Server):
         return DynamoDBStore(place, client=self.client, create_table=create)
 
     def everything(self, place):
-        return self.client.scan(TableName=place, ConsistentRead=True)["Items"]
+        items = self.client.scan(TableName=place, ConsistentRead=True)["Items"]
+        return [item for item in items if item["pk"]["S"] != "index"]
+
+    def forget_index(self, place):
+        """Leave the table as a memorbit from before there was an index would."""
+        for item in self.client.scan(TableName=place, ConsistentRead=True)["Items"]:
+            if item["sk"]["S"].startswith(("index", "entry#")):
+                key = {name: item[name] for name in ("pk", "sk")}
+                self.client.delete_item(TableName=place, Key=key)
+
+    def age_index(self, place):
+        """Make every entry look like one made by older rules for words."""
+        for item in self.everything(place):
+            if "entry" in item:
+                item["entry"]["B"] = b"\0" + item["entry"]["B"][1:14] + b"\0" * 5
+                self.client.put_item(TableName=place, Item=item)
 
     def drop(self, place):
         try:
@@ -124,8 +140,26 @@ class CosmosDBServer(Server):
         return CosmosDBStore(self.client, database=place, create_container=create)
 
     def everything(self, place):
-        container = self.client.get_database_client(place).get_container_client("memorbit")
-        return list(container.query_items("SELECT * FROM c", enable_cross_partition_query=True))
+        items = self.container(place).query_items(
+            "SELECT * FROM c", enable_cross_partition_query=True
+        )
+        return [item for item in items if item["id"] != "index"]
+
+    def container(self, place):
+        return self.client.get_database_client(place).get_container_client("memorbit")
+
+    def forget_index(self, place):
+        self.container(place).delete_item("index", "index")
+        for item in self.everything(place):
+            if item.get("kind") == "entry":
+                self.container(place).delete_item(item["id"], item["partition"])
+
+    def age_index(self, place):
+        for item in self.everything(place):
+            if item.get("kind") == "entry":
+                entry = b64decode(item["entry"])
+                item["entry"] = b64encode(b"\0" + entry[1:14] + b"\0" * 5).decode()
+                self.container(place).upsert_item(item)
 
     def drop(self, place):
         from azure.cosmos.exceptions import CosmosResourceNotFoundError

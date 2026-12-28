@@ -2,13 +2,6 @@
 
 mod closable;
 mod in_memory;
-#[cfg(any(
-    feature = "mongodb",
-    feature = "mysql",
-    feature = "postgres",
-    feature = "redis",
-    feature = "sqlite"
-))]
 // Postgres does part of this in SQL, and Redis does not need all of it.
 #[cfg_attr(not(any(feature = "mongodb", feature = "mysql", feature = "sqlite")), allow(dead_code))]
 mod index;
@@ -16,6 +9,7 @@ mod index;
 mod mongodb;
 #[cfg(feature = "mysql")]
 mod mysql;
+pub mod packed;
 #[cfg(feature = "postgres")]
 mod postgres;
 #[cfg(feature = "redis")]

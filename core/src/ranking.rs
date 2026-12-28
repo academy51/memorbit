@@ -67,6 +67,10 @@ pub(crate) fn query_words(query: &str) -> Vec<String> {
     words
 }
 
+/// Raise this whenever [`count_words`] would split a text into other words than
+/// before. Indexes that were saved with another number are then made again.
+pub const WORD_RULES: u8 = 1;
+
 /// How often each word occurs in a text, and how many words it has in all.
 pub(crate) fn count_words(text: &str) -> (HashMap<String, u32>, u32) {
     let mut counts = HashMap::new();

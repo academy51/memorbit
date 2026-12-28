@@ -141,8 +141,13 @@ pub fn rank_records<'py>(
     embedding: Option<Vec<f32>>,
     limit: usize,
 ) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    let results = core::rank_records(self::records(records)?, query, embedding.as_deref(), limit);
+    to_results(py, results)
+}
+
+pub fn to_results(py: Python<'_>, results: Vec<SearchResult>) -> PyResult<Vec<Bound<'_, PyAny>>> {
     let class = model(py, &SEARCH_RESULT, "SearchResult")?;
-    core::rank_records(self::records(records)?, query, embedding.as_deref(), limit)
+    results
         .into_iter()
         .map(|result| class.call1((to_record(py, result.record)?, result.score)))
         .collect()
@@ -171,7 +176,7 @@ fn optional(record: Bound<'_, PyAny>) -> PyResult<Option<core::Record>> {
     if record.is_none() { Ok(None) } else { from_record(&record).map(Some) }
 }
 
-fn from_record(record: &Bound<'_, PyAny>) -> PyResult<core::Record> {
+pub fn from_record(record: &Bound<'_, PyAny>) -> PyResult<core::Record> {
     // Any time zone will do, but a time without one is refused.
     let time = |name: &str| -> PyResult<DateTime<Utc>> {
         Ok(record.getattr(name)?.extract::<DateTime<FixedOffset>>()?.to_utc())

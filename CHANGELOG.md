@@ -6,6 +6,8 @@ Changes that users will notice, newest first. Versions follow
 ## Unreleased
 
 - A Node.js package with TypeScript types, on the same core and the same databases.
+- Searches in DynamoDB and Cosmos DB read small index entries and the likely matches,
+  not all of a user's memories. Tables that hold memories already are indexed when opened.
 
 ## 0.0.1 (2026-12-28)
 

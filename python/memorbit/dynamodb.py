@@ -4,19 +4,23 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from datetime import datetime
+from hashlib import sha256
 from itertools import islice
 from typing import Any
 
 import boto3
-from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
+from boto3.dynamodb.types import Binary, TypeDeserializer, TypeSerializer
 from botocore.exceptions import ClientError
 
+from ._core import pack_entry
 from ._models import EmbeddingModel, Record, Revision, Scope
+from ._packed import PackedSearchStore
 from ._versioned import (
     Current,
-    VersionedStore,
     from_micros,
     newest_first,
+    pack_bytes,
+    pause,
     read_replaced,
     read_version,
     to_micros,
@@ -30,7 +34,9 @@ __all__ = ["DynamoDBStore"]
 # strongly consistent one. Items by partition key and sort key:
 #   user#<user_id>  memory#<id>             a current memory
 #   user#<user_id>  history#<id>#<version>  one of its replaced versions
+#   user#<user_id>  entry#<agent>#<id>      what a search needs to know about a memory
 #   id#<id>         id                      stops a second user taking the id
+#   index           index                   every memory in the table has an entry
 #   embedding       embedding               the embedding model
 # Only current memories have created_at, so only they are in the index by time.
 #
@@ -38,20 +44,26 @@ __all__ = ["DynamoDBStore"]
 # it finds them without reading the whole table. A single value for all of them would
 # send every write to the same place in AWS's storage.
 #
+# <agent> in the key of an entry is a hash, or nothing for a shared memory. So a
+# search reads, and pays for, only the entries in scope. _packed.py explains them.
+#
 # "revision" goes up with every change, so that an update can tell whether the
 # item is still the one it was worked out from.
 
 _BY_TIME = "by_created_at"
 _BY_EXPIRY = "by_expires_at"
 _EMBEDDING = {"pk": "embedding", "sk": "embedding"}
+_INDEX = {"pk": "index", "sk": "index"}
 _NEW = {"ConditionExpression": "attribute_not_exists(pk)"}
 _BUSY = {"ConditionalCheckFailed", "TransactionConflict"}
+
+_BATCH = 100  # The most items that DynamoDB reads by key at once.
 
 _serializer = TypeSerializer()
 _deserializer = TypeDeserializer()
 
 
-class DynamoDBStore(VersionedStore):
+class DynamoDBStore(PackedSearchStore):
     """Keeps memories in one Amazon DynamoDB table.
 
     Without a client, boto3 finds your region and credentials as usual. Pass
@@ -68,6 +80,8 @@ class DynamoDBStore(VersionedStore):
         self._table = table
         if create_table:
             self._create_table()
+        if self._get(_INDEX) is None:
+            self._index_everything()
 
     def _create_table(self) -> None:
         try:
@@ -112,10 +126,23 @@ class DynamoDBStore(VersionedStore):
             TableName=self._table, WaiterConfig={"Delay": 1, "MaxAttempts": 120}
         )
 
+    def _index_everything(self) -> None:
+        """Add the entries that a memorbit from before there were any has not saved."""
+        request = {
+            "TableName": self._table,
+            "FilterExpression": "begins_with(sk, :memory)",
+            "ExpressionAttributeValues": _dump({":memory": "memory#"}),
+            "ConsistentRead": True,
+        }
+        for page in self._client.get_paginator("scan").paginate(**request):
+            self._index(_to_current(_load(item)) for item in page["Items"])
+        self._client.put_item(TableName=self._table, Item=_dump(_INDEX))
+
     def insert(self, record: Record) -> None:
         saved = self._write(
             {"Put": {"Item": _dump(_to_item(record, 1)), **_NEW}},
             {"Put": {"Item": _dump(_claim(record)), **_NEW}},
+            {"Put": {"Item": _dump(_to_entry(record))}},
         )
         if not saved:
             raise ValueError("a memory with this id already exists")
@@ -183,7 +210,45 @@ class DynamoDBStore(VersionedStore):
         item = self._get({"pk": _user_key(scope.user_id), "sk": f"memory#{id}"})
         if item is None or item.get("agent_id") not in (None, scope.agent_id):
             return None
-        return Current(_to_record(item), int(item["revision"]))
+        return _to_current(item)
+
+    def _entries(self, scope: Scope) -> list[tuple[str, bytes]]:
+        return [
+            (item["sk"][-32:], item["entry"])
+            for agent_id in dict.fromkeys((None, scope.agent_id))
+            for item in self._query(
+                _user_key(scope.user_id),
+                _entry_prefix(agent_id),
+                {
+                    "FilterExpression": "attribute_not_exists(expires_at) OR expires_at > :now",
+                    "ProjectionExpression": "sk, entry",
+                },
+                {":now": to_micros(utc_now())},
+            )
+        ]
+
+    def _read_many(self, ids: list[str], scope: Scope) -> list[Current]:
+        user = _user_key(scope.user_id)
+        keys = [_dump({"pk": user, "sk": f"memory#{id}"}) for id in ids]
+        found = []
+        while keys:
+            request = {self._table: {"Keys": keys[:_BATCH], "ConsistentRead": True}}
+            answer = self._client.batch_get_item(RequestItems=request)
+            found += [_load(item) for item in answer["Responses"].get(self._table, [])]
+            # What didn't fit into the answer, or was too much at once.
+            left = answer.get("UnprocessedKeys", {}).get(self._table, {}).get("Keys", [])
+            if left:
+                pause()
+            keys = left + keys[_BATCH:]
+        return [_to_current(i) for i in found if i.get("agent_id") in (None, scope.agent_id)]
+
+    def _save_entry(self, current: Current) -> None:
+        record = current.record
+        key = _dump({"pk": _user_key(record.user_id), "sk": f"memory#{record.id}"})
+        self._write(
+            {"ConditionCheck": {"Key": key, **_unchanged(current)}},
+            {"Put": {"Item": _dump(_to_entry(record))}},
+        )
 
     def _replaced(self, current: Current) -> list[Record]:
         record = current.record
@@ -195,6 +260,9 @@ class DynamoDBStore(VersionedStore):
     def _save(self, old: Current, revision: Revision) -> bool:
         put = {"Item": _dump(_to_item(revision.current, old.tag + 1)), **_unchanged(old)}
         writes = [{"Put": put}]
+        entry = _to_entry(revision.current)
+        if entry != _to_entry(old.record):
+            writes.append({"Put": {"Item": _dump(entry)}})
         if revision.replaced:
             writes.append({"Put": {"Item": _dump(_to_history(revision.replaced))}})
         return self._write(*writes)
@@ -212,6 +280,7 @@ class DynamoDBStore(VersionedStore):
         return self._write(
             {"Delete": {"Key": key, **_unchanged(old)}},
             {"Delete": {"Key": _dump(_claim(old.record))}},
+            {"Delete": {"Key": _dump(_entry_key(old.record))}},
         )
 
     def _write(self, *writes: dict[str, Any]) -> bool:
@@ -273,6 +342,21 @@ def _user_key(user_id: str) -> str:
     return f"user#{user_id}"
 
 
+def _entry_prefix(agent_id: str | None) -> str:
+    # A hash, because a sort key has a limit and an agent's name may contain "#".
+    agent = "" if agent_id is None else sha256(agent_id.encode()).hexdigest()[:32]
+    return f"entry#{agent}#"
+
+
+def _entry_key(record: Record) -> dict[str, str]:
+    return {"pk": _user_key(record.user_id), "sk": _entry_prefix(record.agent_id) + record.id}
+
+
+def _to_entry(record: Record) -> dict[str, Any]:
+    expires_at = record.expires_at and to_micros(record.expires_at)
+    return {**_entry_key(record), "entry": pack_entry(record), "expires_at": expires_at}
+
+
 def _claim(record: Record) -> dict[str, str]:
     return {"pk": f"id#{record.id}", "sk": "id"}
 
@@ -300,14 +384,23 @@ def _to_item(record: Record, revision: int) -> dict[str, Any]:
         "revision": revision,
         "expires_at": record.expires_at and to_micros(record.expires_at),
         "expiring": record.id[0] if record.expires_at else None,
-        **version_fields(record),
+        **_version_fields(record),
     }
 
 
 def _to_history(record: Record) -> dict[str, Any]:
     # Zeros in front, so that the keys sort by number.
     key = f"history#{record.id}#{record.version:010}"
-    return {"pk": _user_key(record.user_id), "sk": key, **version_fields(record)}
+    return {"pk": _user_key(record.user_id), "sk": key, **_version_fields(record)}
+
+
+def _version_fields(record: Record) -> dict[str, Any]:
+    # Bytes take a quarter less room than text, and so cost less.
+    return {**version_fields(record), "embedding": record.embedding and pack_bytes(record.embedding)}
+
+
+def _to_current(item: dict[str, Any]) -> Current:
+    return Current(_to_record(item), int(item["revision"]))
 
 
 def _to_record(item: dict[str, Any]) -> Record:
@@ -326,4 +419,5 @@ def _dump(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def _load(item: dict[str, Any]) -> dict[str, Any]:
-    return {name: _deserializer.deserialize(value) for name, value in item.items()}
+    values = {name: _deserializer.deserialize(value) for name, value in item.items()}
+    return {name: v.value if isinstance(v, Binary) else v for name, v in values.items()}

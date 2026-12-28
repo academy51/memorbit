@@ -657,7 +657,14 @@ store = DynamoDBStore("memorbit")  # uses your usual AWS region and credentials
   two indexes, so the easiest way is to let the store create it once as a role that may.
 - Every read is strongly consistent, so a new memory is found right away. Only
   `forget_expired` may miss memories saved in the last moments, until its next run.
-- A search reads all memories in scope, and AWS bills for each read.
+- AWS bills for each read, so a search reads a small index entry for each memory in
+  scope, and then only the likely matches in full. With 10,000 memories and vectors of
+  1,536 numbers, that is about 1,000 read units instead of 21,000. Without vectors it
+  is about 400 instead of 600. Saving a memory costs 2 write units for its entry.
+- A role that may not do everything needs `GetItem`, `BatchGetItem`, `Query`, `PutItem`,
+  `DeleteItem`, `ConditionCheckItem` and `DescribeTable`, on the table and its indexes.
+  A table made before there were index entries also needs `Scan`, once: the store adds
+  them when it opens. Stop programs with the older memorbit first.
 - One version of a memory can have 400 KB, and one user 10 GB. Beyond that, saving
   raises an error.
 
@@ -680,8 +687,10 @@ store = CosmosDBStore(client, create_container=False)
 - On an account with provisioned throughput, a container costs money even when idle.
 - With the default *session* consistency, a process always sees its own changes, and
   another process may see them a moment later. Updates never overwrite each other.
-- A search reads all memories in scope, and Azure bills for each read.
-- One version of a memory can have about 2 MB, and one user 20 GB.
+- Azure bills for each read, so a search reads a small index entry for each memory in
+  scope, and then only the likely matches in full. A container made before there were
+  entries gets them when the store opens. Stop programs with the older memorbit first.
+- One version of a memory can have about 1.5 MB, and one user 20 GB.
 
 This was tested on Microsoft's Cosmos DB emulator, which doesn't check sign-in, and
 not yet on Azure itself.
@@ -756,9 +765,9 @@ let found = memory.search("Any peanuts in this?", &sam, 5)?;
 ## Limits today
 
 <!-- --8<-- [start:limits] -->
-- DynamoDB, Cosmos DB and Python-written stores read all of a user's memories for each
-  search, unless they bring their own. The others use an index. Elasticsearch and
-  OpenSearch use theirs, and these use one that memorbit makes:
+- Python-written stores read all of a user's memories for each search, unless they
+  bring their own. The others use an index. Elasticsearch and OpenSearch use theirs, and
+  these use one that memorbit makes:
 
     | Time for one search, one user | SQLite | Postgres | MySQL | MariaDB | Redis | MongoDB | In memory |
     | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -769,6 +778,10 @@ let found = memory.search("Any peanuts in this?", &sam, 5)?;
     Measured on a machine with 4 cores and the database on it, with vectors of 1,536
     numbers and pgvector in Postgres. Without pgvector that took 31 ms.
 
+- DynamoDB and Cosmos DB read a short index entry for every memory in scope, so searches
+  still take longer as a user's memories grow. On local
+  versions of the two, with 10,000 memories, a search by words took 0.3 s and 0.6 s, and
+  one by meaning 0.5 s and 1.6 s. Not measured on AWS or Azure.
 - With more than about 250 memories, a search by meaning first picks likely ones by
   a short form of their vectors (from 256 numbers up), and can miss one. Among
   33,000 short messages it found 99.8% of the true top 5. In-memory search misses

@@ -1,5 +1,6 @@
 """What the shared tests don't cover for the search engines and cloud databases."""
 
+import random
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -11,6 +12,7 @@ import pytest
 from cloud_servers import CLOUD_SERVERS
 
 from memorbit import InMemoryStore, Memory, Scope
+from memorbit._core import rank_records
 
 
 @pytest.fixture(params=CLOUD_SERVERS)
@@ -193,7 +195,8 @@ def test_a_memory_that_is_too_big_changes_nothing(server, place, memory):
     with pytest.raises(Exception, match="(?i)too ?large|maximum allowed size"):
         memory.add("x" * server.too_big, user_id="u1")
     assert memory.recent(user_id="u1") == [added]
-    assert len(server.everything(place)) == 2  # the memory and its claim on the id
+    # The memory, its claim on the id and, if the store makes one, its index entry.
+    assert len(server.everything(place)) == (3 if hasattr(server, "age_index") else 2)
 
 
 def test_stores_can_start_at_the_same_time_and_share(server, place):
@@ -208,3 +211,91 @@ def test_a_missing_place_is_an_error_if_it_may_not_be_created(server, place):
     # Without a check, a search engine would make an index with the wrong types.
     with pytest.raises(Exception, match="(?i)not exist|not found|notfound"):
         Memory(server.open(place, create=False)).add("x", user_id="u1")
+
+
+@pytest.fixture
+def indexed(server):
+    if not hasattr(server, "age_index"):
+        pytest.skip("this database has an index of its own")
+
+
+def embed(text):
+    """300 numbers that depend on the words, so that alike texts are alike."""
+    sums = [0.0] * 300
+    for word in text.lower().split():
+        numbers = random.Random(word)
+        sums = [total + numbers.gauss(0, 1) for total in sums]
+    return sums
+
+
+def random_text(numbers):
+    words = "tea green coffee dog sea likes hates the number seven eight nine".split()
+    return " ".join(numbers.choices(words, k=numbers.randint(1, 9)))
+
+
+def assert_same_as_reading_everything(store, embedder=None):
+    scope = Scope("u1", "a1")
+    for query in ("green tea", "the dog", "likes nine", "the", "nothing"):
+        vector = embedder and embedder(query)
+        found = store.search(scope, query, vector, 5)
+        assert found == rank_records(store.recent(scope, None), query, vector, 5)
+        assert found or (query == "nothing" and not embedder)
+
+
+@pytest.mark.parametrize("embedder", [None, embed])
+def test_the_index_follows_every_change(indexed, store, embedder):
+    memory = Memory(store, embedder=embedder)
+    numbers = random.Random(1)
+
+    def add(text):
+        agent_id = numbers.choice([None, "a1", "a1#", "a2"])
+        return memory.add(text, user_id="u1", agent_id=agent_id)
+
+    added = [add(random_text(numbers)) for _ in range(60)]
+    now = datetime.now(timezone.utc)
+    for one in added[:40]:
+        scope = {"user_id": "u1", "agent_id": one.agent_id}
+        match numbers.randrange(5):
+            case 0:
+                memory.update(one.id, text=random_text(numbers), **scope)
+            case 1:
+                memory.update(one.id, metadata={"seen": True}, **scope)
+            case 2:
+                memory.forget(one.id, **scope)
+            case 3:
+                memory.update(one.id, expires_at=now + timedelta(days=1), **scope)
+                memory.update(one.id, text=random_text(numbers), expires_at=None, **scope)
+            case 4:
+                store.insert(replace(one, id=uuid4().hex, expires_at=now))
+    memory.add("green tea the dog likes nine", user_id="u2", agent_id="a1")
+    assert_same_as_reading_everything(store, embedder)
+
+
+def test_a_search_reads_few_memories(indexed, store, monkeypatch):
+    memory = Memory(store, embedder=embed)
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda i: memory.add(f"note {i}", user_id="u1"), range(400)))
+    read = []
+    read_many = store._read_many
+    monkeypatch.setattr(store, "_read_many", lambda *a: read.append(read_many(*a)) or read[-1])
+    monkeypatch.setattr(store, "recent", None)
+    assert memory.search("note 123", user_id="u1", limit=1)[0].record.text == "note 123"
+    assert store.search(Scope("u1", None), "123", None, 5)[0].record.text == "note 123"
+    assert [len(records) for records in read] == [204, 1]
+
+
+@pytest.mark.parametrize("change", ["forget_index", "age_index"])
+def test_memories_without_a_current_entry_get_one(indexed, server, place, store, change):
+    memory = Memory(store)
+    for i in range(30):
+        memory.add(f"green tea {i}", user_id="u1", agent_id="a1")
+    before = store.search(Scope("u1", "a1"), "green 7", None, 5)
+    saved = sorted(map(str, map(entry_of, server.everything(place))))
+    getattr(server, change)(place)
+    again = server.open(place)
+    assert again.search(Scope("u1", "a1"), "green 7", None, 5) == before
+    assert sorted(map(str, map(entry_of, server.everything(place)))) == saved
+
+
+def entry_of(item):
+    return item.get("entry")

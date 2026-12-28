@@ -16,6 +16,7 @@ use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyEllipsis, PyType};
 
 mod custom;
+mod packed;
 
 use custom::PythonStore;
 
@@ -531,6 +532,11 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<custom::PyChanges>()?;
     module.add_function(wrap_pyfunction!(custom::rank_records, module)?)?;
     module.add_function(wrap_pyfunction!(custom::revise, module)?)?;
+    module.add_function(wrap_pyfunction!(packed::pack_entry, module)?)?;
+    module.add_function(wrap_pyfunction!(packed::shortlist_size, module)?)?;
+    module.add_function(wrap_pyfunction!(packed::shortlist, module)?)?;
+    module.add_function(wrap_pyfunction!(packed::rank_shortlist, module)?)?;
+    module.add("WORD_RULES", core::stores::packed::WORD_RULES)?;
     module.add("ModelError", module.py().get_type::<ModelError>())?;
     module.add("StorageError", module.py().get_type::<StorageError>())
 }
