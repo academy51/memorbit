@@ -17,18 +17,23 @@ by changing one line.
 ## Install
 
 <!-- --8<-- [start:install] -->
-memorbit is not on PyPI yet, so `pip install memorbit` does not work. Install it
-from the code instead. You need Python 3.10 or newer, Git, a current
-[Rust](https://rustup.rs) and a C compiler. On Linux you also need `pkg-config` and
-the OpenSSL headers (`apt install build-essential pkg-config libssl-dev`).
+With Python 3.10 or newer:
 
 ```sh
-pip install git+https://github.com/academy51/memorbit
+pip install memorbit
 ```
 
-The first build takes a few minutes. After it, commands such as
-`pip install "memorbit[langchain]"` work too: they add the packages that one feature
-needs. To work on the code instead, clone it and run `pip install .` in its folder.
+Some features need extra packages. Name the feature to add them, for example
+`pip install "memorbit[langchain]"`.
+
+There are ready-made packages for Linux (x86-64 and ARM, glibc 2.28 or newer), macOS
+(Intel and Apple silicon) and Windows (x86-64). Anywhere else, pip builds memorbit
+from source, which needs a current [Rust](https://rustup.rs) and a C compiler. On Linux
+it also needs `pkg-config` and the OpenSSL headers
+(`apt install build-essential pkg-config libssl-dev`).
+
+To get the newest code, run `pip install git+https://github.com/academy51/memorbit`. To
+work on it, clone it and run `pip install .` in its folder. Both build from source.
 
 It is not on crates.io yet.
 <!-- --8<-- [end:install] -->
@@ -352,11 +357,10 @@ All of this was tested with scripted stand-ins for the model, not with a live on
 `memorbit-mcp` gives Claude Code, Cursor and other tools that support
 [MCP](https://modelcontextprotocol.io) a memory that lasts between sessions. It
 runs on your machine and keeps everything in `~/.memorbit/memory.db`. Install it
-as a command with [uv](https://docs.astral.sh/uv/). This builds it from the code, which
-needs [Rust](https://rustup.rs):
+as a command with [uv](https://docs.astral.sh/uv/):
 
 ```sh
-uv tool install "memorbit[mcp] @ git+https://github.com/academy51/memorbit"
+uv tool install "memorbit[mcp]"
 ```
 
 Then add it to the tools you use. They all share one memory.

@@ -5,7 +5,11 @@ Changes that users will notice, newest first. Versions follow
 
 ## Unreleased
 
-Nothing has been released on PyPI yet. The code on `main` has:
+Nothing yet.
+
+## 0.0.1 (2026-12-28)
+
+The first release:
 
 - Memories per user and per agent: add, search, update, list and forget.
 - History: an update keeps the old text, with the dates it was current.
