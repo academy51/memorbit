@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Iterable
 from datetime import datetime
 
 from ._core import Changes, rank_records
@@ -62,6 +63,13 @@ class CustomStore(ABC):
 
         Delete their versions too. Return the number of records, not versions.
         """
+
+    def unembedded(self) -> Iterable[Record]:
+        """Return the records of all users that have no embedding and have not expired.
+
+        Only Memory.embed_missing needs this, so you can leave it out.
+        """
+        raise NotImplementedError(f"{type(self).__name__} has no unembedded method")
 
     @abstractmethod
     def register_embedding(self, model: EmbeddingModel) -> EmbeddingModel:

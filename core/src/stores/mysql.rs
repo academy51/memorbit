@@ -14,6 +14,7 @@ use super::{index, pack, unpack, upgrades};
 use crate::ranking::{count_words, query_words};
 use crate::{
     Changes, EmbeddingModel, Error, Metadata, Record, Result, Revision, Scope, SearchResult, Store,
+    Unembedded,
 };
 
 // Replaced versions live in their own table, so searches never read them, and
@@ -653,6 +654,20 @@ impl Store for MySqlStore {
                 .exec_drop("DELETE FROM memorbit_records WHERE expires_at <= :now", &params)?)
         })?;
         Ok(connection.affected_rows())
+    }
+
+    fn unembedded(&self) -> Result<Vec<Unembedded>> {
+        Ok(self.connection()?.query_map(
+            format!(
+                "SELECT id, user_id, agent_id, text FROM memorbit_records
+                 WHERE embedding IS NULL {LIVE}"
+            ),
+            |(id, user_id, agent_id, text)| Unembedded {
+                id,
+                scope: Scope { user_id, agent_id },
+                text,
+            },
+        )?)
     }
 
     fn register_embedding(&self, model: &EmbeddingModel) -> Result<EmbeddingModel> {

@@ -8,12 +8,14 @@ license = "MIT"
 publish = false
 
 [features]
-default = ["sqlite", "postgres", "mysql", "redis", "mongodb"]
+default = ["sqlite", "postgres", "mysql", "redis", "mongodb", "local-embedder"]
 sqlite = ["dep:rusqlite"]
 postgres = ["dep:postgres", "dep:r2d2_postgres", "dep:native-tls", "dep:postgres-native-tls"]
 mysql = ["dep:mysql", "dep:native-tls"]
 redis = ["dep:redis", "dep:r2d2", "dep:native-tls"]
 mongodb = ["dep:mongodb"]
+# A small embedding model that runs in this process, downloaded when first used.
+local-embedder = ["dep:serde", "dep:sha2", "dep:unicode-properties", "dep:ureq"]
 # Build OpenSSL into the library instead of using the one on the system (Linux only).
 vendored-openssl = ["native-tls?/vendored"]
 
@@ -41,3 +43,7 @@ mysql = { version = "28", default-features = false, features = ["minimal-rust", 
 redis = { version = "1", default-features = false, features = ["script", "r2d2", "tls-native-tls"], optional = true }
 r2d2 = { version = "0.8", optional = true }
 mongodb = { version = "3.11", default-features = false, features = ["compat-3-3-0", "bson-3", "sync", "rustls-tls", "dns-resolver"], optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+sha2 = { version = "0.11", optional = true }
+unicode-properties = { version = "0.1", default-features = false, features = ["general-category"], optional = true }
+ureq = { version = "3", default-features = false, features = ["native-tls"], optional = true }

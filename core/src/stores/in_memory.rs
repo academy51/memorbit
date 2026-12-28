@@ -6,7 +6,9 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use chrono::{DateTime, Utc};
 
 use crate::ranking::{Bm25, combine, cosine, count_words, query_words};
-use crate::{Changes, EmbeddingModel, Error, Record, Result, Scope, SearchResult, Store};
+use crate::{
+    Changes, EmbeddingModel, Error, Record, Result, Scope, SearchResult, Store, Unembedded,
+};
 
 /// Keeps memories in a map. They are gone when the process ends.
 #[derive(Default)]
@@ -185,6 +187,19 @@ impl Store for InMemoryStore {
             contents.entries.values().filter(expired).map(|e| e.current.id.clone()).collect();
         ids.iter().for_each(|id| contents.remove(id));
         Ok(ids.len() as u64)
+    }
+
+    fn unembedded(&self) -> Result<Vec<Unembedded>> {
+        let now = Utc::now();
+        let contents = self.lock();
+        let records = contents.entries.values().map(|entry| &entry.current);
+        let missing = records.filter(|r| r.embedding.is_none() && !r.is_expired(now));
+        let found = missing.map(|record| Unembedded {
+            id: record.id.clone(),
+            scope: Scope { user_id: record.user_id.clone(), agent_id: record.agent_id.clone() },
+            text: record.text.clone(),
+        });
+        Ok(found.collect())
     }
 
     fn register_embedding(&self, model: &EmbeddingModel) -> Result<EmbeddingModel> {

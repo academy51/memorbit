@@ -8,7 +8,7 @@ from contextvars import ContextVar, copy_context
 from datetime import datetime
 from inspect import isawaitable
 from types import EllipsisType
-from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeVar, cast
 
 from ._core import Memory, Store
 from ._custom import CustomStore
@@ -38,7 +38,9 @@ class AsyncMemory:
         self,
         store: Store | CustomStore | None = None,
         *,
-        embedder: Callable[[str], Iterable[float] | Awaitable[Iterable[float]]] | None = None,
+        embedder: Callable[[str], Iterable[float] | Awaitable[Iterable[float]]]
+        | Literal["local"]
+        | None = None,
         embedding_model: str | None = None,
         model: Callable[[str], str | Awaitable[str]] | None = None,
         keep_sources: bool = False,
@@ -46,7 +48,7 @@ class AsyncMemory:
     ) -> None:
         self._memory = Memory(
             store,
-            embedder=_blocking(embedder) if embedder else None,
+            embedder=_blocking(embedder) if callable(embedder) else embedder,
             embedding_model=embedding_model,
             model=_blocking(model) if model else None,
             keep_sources=keep_sources,
@@ -188,6 +190,10 @@ class AsyncMemory:
     async def forget_expired(self) -> int:
         """See Memory.forget_expired."""
         return await self._run(self._memory.forget_expired)
+
+    async def embed_missing(self) -> int:
+        """See Memory.embed_missing."""
+        return await self._run(self._memory.embed_missing)
 
     async def close(self) -> None:
         """See Memory.close."""

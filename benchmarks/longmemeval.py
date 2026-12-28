@@ -157,7 +157,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--data", type=Path, help="a LongMemEval file you already have")
     parser.add_argument("--first", type=int, help="use only the first N questions, for a quick try")
-    parser.add_argument("--words-only", action="store_true", help="skip the embedding model")
+    parser.add_argument("--words-only", action="store_true", help="skip both embedding models")
+    parser.add_argument("--no-fastembed", action="store_true", help=f"skip {MODEL}, which is slow")
     parser.add_argument("--sqlite", type=Path, help="keep memories in this new SQLite file")
     parser.add_argument("--output", type=Path, help="write the results here as JSON")
     args = parser.parse_args()
@@ -169,6 +170,10 @@ def main() -> None:
 
     results = {"words": run(questions, lambda: Memory(store()))}
     if not args.words_only:
+        results["words and memorbit's own model"] = run(
+            questions, lambda: Memory(store(), embedder="local")
+        )
+    if not (args.words_only or args.no_fastembed):
         texts = [m[2] for q in questions for m in messages(q)]
         vectors = embed_all(texts + [q["question"] for q in questions])
         results["words and meaning"] = run(
@@ -180,7 +185,7 @@ def main() -> None:
         "dataset": "LongMemEval-S cleaned" if args.data is None else args.data.name,
         "memorbit": version("memorbit"),
         "store": "SQLite" if args.sqlite else "in memory",
-        "embedding_model": None if args.words_only else MODEL,
+        "embedding_model": None if args.words_only or args.no_fastembed else MODEL,
         "python": platform.python_version(),
         "results": results,
     }

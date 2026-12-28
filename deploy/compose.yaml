@@ -12,6 +12,8 @@ services:
       MEMORBIT_OIDC_CLIENT_SECRET: ${MEMORBIT_OIDC_CLIENT_SECRET:?}
       MEMORBIT_ALLOW: ${MEMORBIT_ALLOW:?}
       MEMORBIT_STORE: ${MEMORBIT_STORE:-/data/memory.db}
+      MEMORBIT_EMBEDDER: ${MEMORBIT_EMBEDDER:-}
+      MEMORBIT_MODELS: /data/models
     volumes: [memories:/data]
 
   caddy:

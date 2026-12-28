@@ -12,6 +12,7 @@ use super::{index, pack, unpack};
 use crate::ranking::query_words;
 use crate::{
     Changes, EmbeddingModel, Error, Metadata, Record, Result, Revision, Scope, SearchResult, Store,
+    Unembedded,
 };
 
 // Each user has eight keys, so forgetting a user deletes exactly those:
@@ -712,6 +713,47 @@ impl Store for RedisStore {
             for (id, user_id) in found {
                 count += self.run::<u64>(&DELETE_EXPIRED, &user_id, &[&id, now.as_bytes()])?;
             }
+        }
+    }
+
+    fn unembedded(&self) -> Result<Vec<Unembedded>> {
+        let now = Utc::now();
+        // In a pattern, these characters stand for others.
+        let mut pattern = String::new();
+        for c in self.key("user:").chars() {
+            pattern.extend(['*', '?', '[', ']', '\\'].contains(&c).then_some('\\'));
+            pattern.push(c);
+        }
+        let pattern = pattern + "*:records";
+        let mut missing = Vec::new();
+        let mut seen = HashSet::new();
+        let mut cursor = 0_u64;
+        loop {
+            let (next, keys): (u64, Vec<String>) = redis::cmd("SCAN")
+                .arg(cursor)
+                .arg(&["MATCH", &pattern, "COUNT", "1000"])
+                .query(&mut *self.connection()?)?;
+            // Redis may return a key twice.
+            for key in keys.into_iter().filter(|key| seen.insert(key.clone())) {
+                let ids: Vec<Vec<u8>> =
+                    redis::cmd("HKEYS").arg(&key).query(&mut *self.connection()?)?;
+                for ids in ids.chunks(BATCH) {
+                    for saved in self.get_fields(&key, ids, BATCH)?.iter().flatten() {
+                        let record = decode(saved)?;
+                        if record.embedding.is_none() && !record.is_expired(now) {
+                            missing.push(Unembedded {
+                                id: record.id,
+                                scope: Scope { user_id: record.user_id, agent_id: record.agent_id },
+                                text: record.text,
+                            });
+                        }
+                    }
+                }
+            }
+            if next == 0 {
+                return Ok(missing);
+            }
+            cursor = next;
         }
     }
 

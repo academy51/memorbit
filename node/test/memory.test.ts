@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 import { Worker } from "node:worker_threads";
 
 import {
+  downloadModel,
   InMemoryStore,
   InvalidError,
   Memory,
@@ -227,4 +228,29 @@ test("the version is the same as in Rust and Python", () => {
   const read = (name: string) => readFileSync(join(root, name), "utf8");
   const { version } = JSON.parse(read("package.json")) as { version: string };
   assert.equal(/^version = "(.+)"$/m.exec(read("Cargo.toml"))?.[1], version);
+});
+
+test("an unknown embedder is refused", () => {
+  assert.throws(() => new Memory({ embedder: "openai" as "local" }), InvalidError);
+  assert.throws(() => new Memory({ embedder: "local", embeddingModel: "x" }), InvalidError);
+});
+
+const skip = process.env.MEMORBIT_TEST_LOCAL_MODEL
+  ? false
+  : "set MEMORBIT_TEST_LOCAL_MODEL=1 to download the local model, 57 MB, and run this";
+
+test("the local model finds meaning, also in older memories", { skip }, async () => {
+  assert.match(await downloadModel(), /bekko/);
+  const store = new InMemoryStore();
+  const before = new Memory({ store });
+  for (const text of ["Drives a Tesla", "Works at Acme", "Wears glasses"]) {
+    await before.add(text, sam);
+  }
+  const memory = new Memory({ store, embedder: "local" });
+  assert.equal(await memory.embedMissing(), 3);
+  assert.equal(await memory.embedMissing(), 0);
+  const [best] = await memory.search("Which car do I own?", sam);
+  assert.equal(best?.record.text, "Drives a Tesla");
+  assert.equal(best.record.version, 1);
+  assert.equal(best.record.embedding?.length, 256);
 });

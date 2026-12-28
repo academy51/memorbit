@@ -162,10 +162,14 @@ impl JsMemory {
         keep_sources: bool,
         max_threads: u32,
         embedder: Option<Callback<Float32Array>>,
+        local_embedder: bool,
         embedding_model: Option<String>,
         model: Option<Callback<String>>,
     ) -> Self {
         let mut inner = core::Memory::new(Arc::new(store.0.clone())).keep_sources(keep_sources);
+        if local_embedder {
+            inner = inner.with_local_embedder();
+        }
         if let Some(name) = embedding_model {
             inner = inner.with_embedding_model(name);
         }
@@ -338,6 +342,11 @@ impl JsMemory {
     pub async fn forget_expired(&self) -> napi::Result<f64> {
         self.run(move |memory| Ok(memory.forget_expired()? as f64)).await
     }
+
+    #[napi]
+    pub async fn embed_missing(&self) -> napi::Result<f64> {
+        self.run(move |memory| Ok(memory.embed_missing()? as f64)).await
+    }
 }
 
 impl JsMemory {
@@ -354,6 +363,11 @@ impl JsMemory {
         })
         .await
     }
+}
+
+#[napi]
+pub async fn download_model() -> napi::Result<String> {
+    blocking(|| Ok(core::download_model()?.to_string_lossy().into_owned())).await
 }
 
 async fn connect<S: core::Store + 'static>(

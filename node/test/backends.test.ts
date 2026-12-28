@@ -136,6 +136,17 @@ for (const [name, open] of Object.entries(backends)) {
       assert.equal((await memory.history(old.id, sam)).length, 2);
     });
 
+    test("embedMissing includes memories saved without an embedder", async () => {
+      const sam = user();
+      const old = await memory.add("Loves sushi", sam);
+      const other = new Memory({ store, embedder, embeddingModel: "toy" });
+      assert.deepEqual(await other.search("dinner", sam), []);
+      assert((await other.embedMissing()) >= 1);
+      const [found] = await other.search("dinner", sam);
+      assert.deepEqual({ ...found?.record, embedding: null }, old);
+      assert.equal(await other.embedMissing(), 0);
+    });
+
     test("a search as of a past date finds what was known then", async () => {
       const sam = user();
       const old = await memory.add("Works at Acme", sam);

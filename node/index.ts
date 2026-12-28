@@ -107,8 +107,15 @@ export type Model = (prompt: string) => string | Promise<string>;
 export interface MemoryOptions {
   /** Where to keep memories. Without it, they stay in this process. */
   store?: Store | undefined;
-  /** Search by meaning as well as by keyword. */
-  embedder?: Embedder | undefined;
+  /**
+   * Search by meaning as well as by keyword.
+   *
+   * "local" uses a small model that runs in this process and knows 40 languages. It is
+   * downloaded when it is first needed, once per computer (57 MB), and your texts stay
+   * on this computer. Or pass a function that calls a model of your own. If the store
+   * already holds memories, call {@link Memory.embedMissing} once.
+   */
+  embedder?: Embedder | "local" | undefined;
   /** Names the model behind the embedder, so that the store refuses another one. */
   embeddingModel?: string | undefined;
   /** Used by {@link Memory.learn}, and by {@link Memory.mergeDuplicates} if you ask it to. */
@@ -165,9 +172,26 @@ export class StorageError extends Error {
   override name = "StorageError";
 }
 
-/** The language model's answer cannot be used. Nothing was saved. */
+/**
+ * The language model's answer cannot be used, or the local embedding model cannot be
+ * downloaded. Nothing was saved.
+ */
 export class ModelError extends Error {
   override name = "ModelError";
+}
+
+/**
+ * Downloads the local embedding model, 57 MB, unless it is already there. Returns its
+ * folder.
+ *
+ * `new Memory({ embedder: "local" })` does this when it first needs the model. Call it
+ * yourself to do that ahead of time, for example while building a container image.
+ *
+ * The folder is in the user's cache folder. To choose another, set the environment
+ * variable `MEMORBIT_MODELS`. A copy of the folder works on any computer.
+ */
+export async function downloadModel(): Promise<string> {
+  return call(() => native.downloadModel());
 }
 
 const connections = new WeakMap<Store, NativeStore>();
@@ -303,9 +327,18 @@ export class Memory {
   constructor(options: MemoryOptions = {}) {
     const { store = new InMemoryStore(), embedder, model, keepSources = false } = options;
     const connection = connectionOf(store);
+    const isLocal = embedder === "local";
+    if (typeof embedder === "string" && !isLocal) {
+      throw new InvalidError(`embedder must be "local" or a function, not "${String(embedder)}"`);
+    }
+    if (isLocal && options.embeddingModel !== undefined) {
+      throw new InvalidError("the local embedder names its own embeddingModel");
+    }
     // These run for native code, which expects a promise and never looks inside.
     const embed =
-      embedder && (async (text: string) => Float32Array.from(await embedder(text)));
+      typeof embedder === "function"
+        ? async (text: string) => Float32Array.from(await embedder(text))
+        : undefined;
     const ask =
       model &&
       (async (prompt: string) => {
@@ -317,7 +350,7 @@ export class Memory {
       });
     const maxThreads = count("maxThreads", options.maxThreads ?? 16);
     this.#store = store;
-    this.#native = new native.Memory(connection, keepSources, maxThreads, embed, options.embeddingModel, ask);
+    this.#native = new native.Memory(connection, keepSources, maxThreads, embed, isLocal, options.embeddingModel, ask);
   }
 
   /** Stores a memory. Without agentId, all of the user's agents share it. */
@@ -473,6 +506,18 @@ export class Memory {
    */
   async forgetExpired(): Promise<number> {
     return call(() => this.#native.forgetExpired());
+  }
+
+  /**
+   * Embeds the memories of all users that were saved without an embedder, so that
+   * searches find them by meaning too. Returns how many there were.
+   *
+   * Call it once after you add an embedder to a store that is already in use. Other
+   * calls can go on meanwhile. If it stops halfway, call it again: it goes on with
+   * what is left. Old versions in the history stay as they are.
+   */
+  async embedMissing(): Promise<number> {
+    return call(() => this.#native.embedMissing());
   }
 
   /** Closes the store, also for other memories that share it. */
@@ -657,9 +702,11 @@ interface NativeMemory {
   forgetAgent(userId: string, agentId: string): Promise<number>;
   forgetUser(userId: string): Promise<number>;
   forgetExpired(): Promise<number>;
+  embedMissing(): Promise<number>;
 }
 
 interface Native {
+  downloadModel(): Promise<string>;
   Store: {
     inMemory(): NativeStore;
     sqlite(path: string): Promise<NativeStore>;
@@ -672,7 +719,8 @@ interface Native {
     store: NativeStore,
     keepSources: boolean,
     maxThreads: number,
-    embedder?: (text: string) => Promise<Float32Array>,
+    embedder: ((text: string) => Promise<Float32Array>) | undefined,
+    localEmbedder: boolean,
     embeddingModel?: string,
     model?: (prompt: string) => Promise<string>,
   ) => NativeMemory;

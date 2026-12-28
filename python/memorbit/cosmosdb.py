@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from base64 import b64decode, b64encode
+from collections.abc import Iterator
 from datetime import datetime
 from hashlib import sha256
 from typing import Any
@@ -161,6 +162,15 @@ class CosmosDBStore(PackedSearchStore):
             self._delete_if_expired(item["id"], Scope(item["user_id"], item["agent_id"]), now)
             for item in list(items)
         )
+
+    def unembedded(self) -> Iterator[Record]:
+        items = self._container.query_items(
+            "SELECT * FROM c WHERE c.kind = 'memory' AND IS_NULL(c.embedding)"
+            " AND (IS_NULL(c.expires_at) OR c.expires_at > @now)",
+            parameters=[{"name": "@now", "value": to_micros(utc_now())}],
+            enable_cross_partition_query=True,
+        )
+        return map(_to_record, items)
 
     def register_embedding(self, model: EmbeddingModel) -> EmbeddingModel:
         ours = {"partition": _EMBEDDING, "id": _EMBEDDING, "name": model.name}

@@ -36,7 +36,7 @@ with strict separation of users and without a language model for every save.
 | Calls by memory id also check the user | yes | [no][m-id] | [yours to build][g-you] | yes | not checked | [yes, one bank per user][h-bank] |
 | Sends usage data unless you turn it off | no | [yes][m-tel] | [yes][g-tel] | none found | [yes][c-tel] | none found |
 | Databases | 10, or your own | [25 vector stores][m-db] | [4 graph databases][g-db] | Postgres, Redis, MongoDB | several graph and vector stores | [Postgres, Oracle][h-db] |
-| Size installed | 25 MB, 1 package | 133 MB, 33 | 94 MB, 28 | 57 MB, 38 | 1.4 GB, 169 | 1.1 GB, 200, or 7 GB with local models |
+| Size installed | 28 MB, 1 package | 133 MB, 33 | 94 MB, 28 | 57 MB, 38 | 1.4 GB, 169 | 1.1 GB, 200, or 7 GB with local models |
 
 - **Calls by id** matter when an id reaches your app from outside, such as in a web address or
   from a model. In Mem0's library, `get`, `update`, `delete` and `history` take only the id,

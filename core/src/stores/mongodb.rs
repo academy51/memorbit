@@ -14,6 +14,7 @@ use super::{index, pack, unpack};
 use crate::ranking::query_words;
 use crate::{
     Changes, EmbeddingModel, Error, Metadata, Record, Result, Revision, Scope, SearchResult, Store,
+    Unembedded,
 };
 
 // One document holds a memory with its replaced versions, in "history". MongoDB
@@ -412,6 +413,24 @@ impl Store for MongoStore {
         // Comparing with a number leaves out the null of memories that last.
         let filter = doc! { "expires_at": { "$lte": now.timestamp_micros() } };
         Ok(self.records.delete_many(filter).run()?.deleted_count)
+    }
+
+    fn unembedded(&self) -> Result<Vec<Unembedded>> {
+        let now = Utc::now().timestamp_micros();
+        let filter = doc! { "embedding": null, "expires_at": { "$not": { "$lte": now } } };
+        let projection = doc! { "user_id": 1, "agent_id": 1, "text": 1 };
+        let found = self.records.find(filter).projection(projection).run()?;
+        found
+            .map(|document| {
+                let document = document?;
+                let text = |name| {
+                    Ok::<_, Error>(document.get_str(name).map_err(Error::storage)?.to_owned())
+                };
+                let agent_id = optional_text(&document, "agent_id");
+                let scope = Scope { user_id: text("user_id")?, agent_id };
+                Ok(Unembedded { id: text("_id")?, scope, text: text("text")? })
+            })
+            .collect()
     }
 
     fn register_embedding(&self, model: &EmbeddingModel) -> Result<EmbeddingModel> {

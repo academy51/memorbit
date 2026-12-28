@@ -64,6 +64,7 @@ memorbit-server   # listens on 127.0.0.1:8000
 | `MEMORBIT_OIDC_CLIENT_ID`, `MEMORBIT_OIDC_CLIENT_SECRET` | what the provider gave you |
 | `MEMORBIT_ALLOW` | who may sign in, see below |
 | `MEMORBIT_STORE` | a SQLite file on a lasting disk, or a database URL from [Storage](storage.md) |
+| `MEMORBIT_EMBEDDER` | `local` to also [search by meaning](search.md), with a small model on the server. It is downloaded at the start, 57 MB, and again after each restart that deletes files. To keep it, point `MEMORBIT_MODELS` to a folder on a lasting disk, as the compose file does |
 
 ## 3. Choose who may sign in
 
@@ -125,8 +126,8 @@ you remember about me?".
 - **It has no limit on requests or on memories per person**, so let in only people you
   trust, or add limits in the proxy.
 - **Several copies** can run side by side with one database and the same settings.
-- Search matches words, not meaning. To add an embedder or another store, run your own
-  app: `create_app(memory, Settings.from_environment())`, both from `memorbit.server`.
+- Search matches words only, unless you set `MEMORBIT_EMBEDDER`. For a model of your own
+  or another store, run your own app: `create_app(memory, Settings.from_environment())`, both from `memorbit.server`.
 
 This was tested with the sign-in code of the official MCP client and with a separate
 OpenID Connect provider on one machine. It was not yet tried with claude.ai, ChatGPT,

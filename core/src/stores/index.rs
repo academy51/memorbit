@@ -8,10 +8,10 @@
 //! of each user indexes their records again.
 //!
 //! **Sketches.** A sketch has one bit for each number of an embedding: whether it
-//! is above zero. The share of bits that differ between two sketches gives a
-//! rough idea of how alike the embeddings are. A search compares the query with
-//! every sketch in scope, which is quick because they are small, and then
-//! compares the best [`candidates`] by their full embeddings. In a scope with no
+//! is above zero. Adding up the numbers of a query's embedding, each with
+//! the sign that a sketch has in its place, gives a good idea of how alike the two
+//! are. A search does this for every sketch in scope, which is quick because they are
+//! small, and then compares the best [`candidates`] by their full embeddings. In a scope with no
 //! more records than that, the result is exact.
 
 use std::collections::{HashMap, HashSet};
@@ -64,52 +64,100 @@ pub(super) fn sketch(embedding: &[f32]) -> Option<Vec<u8>> {
     })
 }
 
+/// Embeddings with fewer numbers than this have sketches that say less, so a search
+/// compares more of them in full. They are shorter, so it reads about as much.
+const ENOUGH_BITS: usize = 768;
+
 /// How many records a search compares in full. Returns `None` for all of them,
 /// which is needed when there are no sketches to tell them apart by.
 ///
-/// With 33,000 short English messages embedded by all-MiniLM-L6-v2 (384 numbers),
-/// this found 99.8% of the true top 5 and 99.6% of the true top 20.
+/// Among 33,000 messages embedded by memorbit's local model (256 numbers), this found
+/// 100% of the true top 5 and 99.9% of the true top 20.
 pub(super) fn candidates(limit: usize, embedding: Option<&[f32]>) -> Option<usize> {
     match embedding {
         None => Some(limit),
         Some(embedding) if SKETCHED.contains(&embedding.len()) => {
-            Some(limit.saturating_mul(10).saturating_add(200))
+            let more = ENOUGH_BITS.div_ceil(embedding.len());
+            Some(limit.saturating_mul(10).saturating_add(200).saturating_mul(more))
         }
         Some(_) => None,
     }
 }
 
-/// Compares the sketch of a query with others.
+/// Compares the full embedding of a query with sketches. That tells more than
+/// comparing two sketches, so fewer records have to be read.
+pub(super) struct SketchReader {
+    /// For each byte of a sketch, what each of its values adds to the sum.
+    tables: Vec<[f32; 256]>,
+    length: f64,
+}
+
+impl SketchReader {
+    pub fn new(embedding: &[f32]) -> Self {
+        let table = |values: &[f32]| {
+            std::array::from_fn(|byte| {
+                let sign = |i: usize| if byte >> (7 - i) & 1 == 1 { 1.0 } else { -1.0 };
+                values.iter().enumerate().map(|(i, value)| value * sign(i)).sum()
+            })
+        };
+        Self { tables: embedding.chunks(8).map(table).collect(), length: length(embedding) }
+    }
+
+    /// Estimates how alike two embeddings are, from 0 to 1. Takes the [`spread`] of
+    /// the one that the sketch was made from.
+    pub fn similarity(&self, sketch: &[u8], spread: f64) -> f64 {
+        let scale = self.length * spread;
+        if sketch.len() != self.tables.len() || scale <= 0.0 {
+            return 0.0;
+        }
+        let parts = self.tables.iter().zip(sketch).map(|(table, &byte)| table[usize::from(byte)]);
+        (f64::from(parts.sum::<f32>()) / scale).clamp(0.0, 1.0)
+    }
+}
+
+/// How much of an embedding its sketch can tell: more if its numbers are all about as
+/// far from zero as each other, less if a few are much farther.
+pub(super) fn spread(embedding: &[f32]) -> f64 {
+    let sum: f64 = embedding.iter().map(|&value| f64::from(value.abs())).sum();
+    let length = length(embedding);
+    if length > 0.0 { sum / length } else { 0.0 }
+}
+
+/// The [`spread`] of an embedding whose numbers are distributed normally, as they
+/// about are. For stores that don't save the real one.
+pub(super) fn usual_spread(dimensions: usize) -> f64 {
+    (dimensions as f64 * std::f64::consts::FRAC_2_PI).sqrt()
+}
+
+pub(super) fn length(embedding: &[f32]) -> f64 {
+    embedding.iter().map(|&value| f64::from(value).powi(2)).sum::<f64>().sqrt()
+}
+
+/// Compares a query with saved sketches.
 pub(super) struct QuerySketch {
     pub sketch: Option<Vec<u8>>,
-    dimensions: usize,
+    reader: Option<SketchReader>,
+    spread: f64,
 }
 
 impl QuerySketch {
     pub fn new(embedding: Option<&[f32]>) -> Self {
-        Self { sketch: embedding.and_then(sketch), dimensions: embedding.map_or(0, <[f32]>::len) }
+        let sketch = embedding.and_then(sketch);
+        let sketched = embedding.filter(|_| sketch.is_some());
+        Self {
+            sketch,
+            reader: sketched.map(SketchReader::new),
+            spread: sketched.map_or(0.0, |embedding| usual_spread(embedding.len())),
+        }
     }
 
-    /// Estimates how alike two embeddings are, from 0 to 1. The share of bits that
-    /// differ is close to the angle between them, as a share of half a turn.
+    /// Estimates how alike two embeddings are, from 0 to 1.
     pub fn similarity(&self, theirs: Option<&[u8]>) -> f64 {
-        match (&self.sketch, theirs) {
-            (Some(ours), Some(theirs)) if ours.len() == theirs.len() => {
-                let share = f64::from(differing_bits(ours, theirs)) / self.dimensions as f64;
-                (std::f64::consts::PI * share).cos().max(0.0)
-            }
+        match (&self.reader, theirs) {
+            (Some(ours), Some(theirs)) => ours.similarity(theirs, self.spread),
             _ => 0.0,
         }
     }
-}
-
-fn differing_bits(a: &[u8], b: &[u8]) -> u32 {
-    let (a_chunks, a_rest) = a.as_chunks::<8>();
-    let (b_chunks, b_rest) = b.as_chunks::<8>();
-    let whole = a_chunks.iter().zip(b_chunks);
-    let whole = whole.map(|(a, b)| u64::from_ne_bytes(*a) ^ u64::from_ne_bytes(*b));
-    whole.map(u64::count_ones).sum::<u32>()
-        + a_rest.iter().zip(b_rest).map(|(a, b)| (a ^ b).count_ones()).sum::<u32>()
 }
 
 /// What a store without tables saves with a record.

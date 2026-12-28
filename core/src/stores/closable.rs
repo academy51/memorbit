@@ -2,7 +2,9 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use chrono::{DateTime, Utc};
 
-use crate::{Changes, EmbeddingModel, Error, Record, Result, Scope, SearchResult, Store};
+use crate::{
+    Changes, EmbeddingModel, Error, Record, Result, Scope, SearchResult, Store, Unembedded,
+};
 
 /// A store that can be closed while other objects still refer to it. Its clones
 /// share one store. The bindings for other languages use this.
@@ -61,6 +63,10 @@ impl Store for ClosableStore {
 
     fn delete_expired(&self, now: DateTime<Utc>) -> Result<u64> {
         self.open()?.delete_expired(now)
+    }
+
+    fn unembedded(&self) -> Result<Vec<Unembedded>> {
+        self.open()?.unembedded()
     }
 
     fn register_embedding(&self, model: &EmbeddingModel) -> Result<EmbeddingModel> {

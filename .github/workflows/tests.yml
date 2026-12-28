@@ -71,6 +71,8 @@ jobs:
           pip install pytest "psycopg[binary]" "pymysql[rsa]" redis pymongo
           "a2a-sdk[http-server]" ".[langchain,langgraph,a2a,mcp,server]"
       - run: python -m pytest -rs
+        env:
+          MEMORBIT_TEST_LOCAL_MODEL: "1"  # downloads 57 MB
 
   # The Node.js package, with in-memory and SQLite storage. npm ci also builds it.
   node:
@@ -91,6 +93,8 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm ci
       - run: npm test
+        env:
+          MEMORBIT_TEST_LOCAL_MODEL: "1"
 
   # Linux also runs the database servers, so every kind of storage is tested.
   test-servers:
@@ -142,6 +146,7 @@ jobs:
       MEMORBIT_TEST_MARIADB: mysql://root:mariadb@127.0.0.1:3307/mysql
       MEMORBIT_TEST_REDIS: redis://127.0.0.1:6379/0
       MEMORBIT_TEST_MONGODB: mongodb://127.0.0.1:27017/test
+      MEMORBIT_TEST_LOCAL_MODEL: "1"
     steps:
       - uses: actions/checkout@v7
         with:

@@ -10,7 +10,9 @@
 
 use std::collections::HashMap;
 
-use super::index::{Candidate, Member, SKETCHED, Shortlist, rank_candidates, sketch, word_key};
+use super::index::{
+    Candidate, Member, SKETCHED, Shortlist, SketchReader, rank_candidates, sketch, spread, word_key,
+};
 use crate::words::{WORD_RULES, count_words, query_words};
 use crate::{Error, Record, Result, SearchResult};
 
@@ -42,7 +44,7 @@ pub fn pack_entry(record: &Record) -> Vec<u8> {
     let mut entry = vec![WORD_RULES];
     entry.extend(record.created_at.timestamp_micros().to_le_bytes());
     entry.extend(total.to_le_bytes());
-    entry.extend(spread(embedding).to_le_bytes());
+    entry.extend((spread(embedding) as f32).to_le_bytes());
     entry.extend((sketch.len() as u16).to_le_bytes());
     entry.extend(sketch);
     for (count, key) in words {
@@ -94,7 +96,7 @@ pub fn shortlist(
             words: entry.word_count,
             similarity: similarity
                 .as_ref()
-                .map_or(0.0, |ours| ours.similarity(entry.sketch, entry.spread)),
+                .map_or(0.0, |ours| ours.similarity(entry.sketch, entry.spread.into())),
         });
         for word in entry.words.as_chunks::<{ KEY + 1 }>().0 {
             if let Some(i) = keys.iter().position(|key| key[..] == word[..KEY]) {
@@ -158,48 +160,6 @@ impl<'a> Entry<'a> {
             sketch,
             words,
         })
-    }
-}
-
-/// How much of an embedding its sketch can tell: more if its numbers are all about as
-/// far from zero as each other, less if a few are much farther.
-fn spread(embedding: &[f32]) -> f32 {
-    let sum: f64 = embedding.iter().map(|&value| f64::from(value.abs())).sum();
-    let length = length(embedding);
-    if length > 0.0 { (sum / length) as f32 } else { 0.0 }
-}
-
-fn length(embedding: &[f32]) -> f64 {
-    embedding.iter().map(|&value| f64::from(value).powi(2)).sum::<f64>().sqrt()
-}
-
-/// Compares the full embedding of a query with sketches. That tells more than
-/// comparing two sketches, so fewer memories have to be read.
-struct SketchReader {
-    /// For each byte of a sketch, what each of its values adds to the sum.
-    tables: Vec<[f32; 256]>,
-    length: f64,
-}
-
-impl SketchReader {
-    fn new(embedding: &[f32]) -> Self {
-        let table = |values: &[f32]| {
-            std::array::from_fn(|byte| {
-                let sign = |i: usize| if byte >> (7 - i) & 1 == 1 { 1.0 } else { -1.0 };
-                values.iter().enumerate().map(|(i, value)| value * sign(i)).sum()
-            })
-        };
-        Self { tables: embedding.chunks(8).map(table).collect(), length: length(embedding) }
-    }
-
-    /// Estimates how alike two embeddings are, from 0 to 1.
-    fn similarity(&self, sketch: &[u8], spread: f32) -> f64 {
-        let scale = self.length * f64::from(spread);
-        if sketch.len() != self.tables.len() || scale <= 0.0 {
-            return 0.0;
-        }
-        let parts = self.tables.iter().zip(sketch).map(|(table, &byte)| table[usize::from(byte)]);
-        (f64::from(parts.sum::<f32>()) / scale).clamp(0.0, 1.0)
     }
 }
 

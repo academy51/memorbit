@@ -1,8 +1,9 @@
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime
 from os import PathLike
+from pathlib import Path
 from types import EllipsisType
-from typing import Any
+from typing import Any, Literal
 
 from typing_extensions import Self
 
@@ -25,6 +26,16 @@ WORD_RULES: int
 """Rises when count_words changes, so that a store knows which words are outdated."""
 
 def revise(record: Record, changes: Changes) -> Revision: ...
+def download_model() -> Path:
+    """Download the local embedding model, 57 MB, unless it is already there.
+
+    Returns its folder. Memory(embedder="local") does this when it first needs the
+    model. Call it yourself to do that ahead of time, for example while building a
+    container image.
+
+    The folder is in the user's cache folder. To choose another, set the environment
+    variable MEMORBIT_MODELS. A copy of the folder works on any computer.
+    """
 
 # The search index of _packed.py. core/src/stores/packed.rs explains it.
 def pack_entry(record: Record) -> bytes: ...
@@ -37,7 +48,8 @@ def rank_shortlist(
 ) -> list[SearchResult]: ...
 
 class ModelError(Exception):
-    """The language model's answer cannot be used. Nothing was saved."""
+    """The language model's answer cannot be used, or the local embedding model cannot
+    be downloaded. Nothing was saved."""
 
 class StorageError(Exception):
     """The database failed."""
@@ -134,9 +146,14 @@ class MongoDBStore(Store):
 class Memory:
     """Long-term memory for agents, scoped by user and, optionally, by agent.
 
-    With no store, memories stay in this process. Pass an embedder, any
-    function from text to a vector, to search by meaning as well as by keyword.
-    Name its model with embedding_model, so that the store refuses another one.
+    With no store, memories stay in this process.
+
+    Pass embedder="local" to search by meaning as well as by keyword. It uses a small
+    model that runs in this process and knows 40 languages. It is downloaded when it is
+    first needed, once per computer (57 MB), and your texts stay on this computer.
+    To use another model, pass any function from text to a vector instead, and name
+    the model with embedding_model, so that the store refuses another one. If the
+    store already holds memories, call embed_missing once.
 
     model is any function that sends a prompt to a language model and returns its
     answer as text. Only learn uses it, and merge_duplicates if you ask it to.
@@ -149,7 +166,7 @@ class Memory:
         cls,
         store: Store | CustomStore | None = None,
         *,
-        embedder: Callable[[str], Iterable[float]] | None = None,
+        embedder: Callable[[str], Iterable[float]] | Literal["local"] | None = None,
         embedding_model: str | None = None,
         model: Callable[[str], str] | None = None,
         keep_sources: bool = False,
@@ -277,6 +294,15 @@ class Memory:
 
         Until then they are not found, but history, forget and forget_user still
         reach them. Call this regularly, for example once a day.
+        """
+
+    def embed_missing(self) -> int:
+        """Embed the memories of all users that were saved without an embedder.
+
+        Returns how many there were. Call it once after you add an embedder to a store
+        that is already in use, so that searches find those memories by meaning too.
+        Other calls can go on meanwhile. If it stops halfway, call it again: it goes on
+        with what is left. Old versions in the history stay as they are.
         """
 
     def close(self) -> None: ...

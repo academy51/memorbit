@@ -4,57 +4,60 @@ How often does a search find the memories that hold the answer? This was measure
 28 December 2026 with [LongMemEval](https://github.com/xiaowu0162/LongMemEval), a
 public benchmark of long chat histories under the MIT licence.
 
-| Out of 470 questions | Words only | Words and meaning |
-| --- | --- | --- |
-| **Chats:** at least one with the answer in the top 5 | 96.4% | **98.7%** |
-| **Chats:** all of those needed in the top 5 | 84.9% | **91.1%** |
-| **Chats:** all of those needed in the top 10 | 90.6% | **96.4%** |
-| **Messages:** at least one with the answer in the top 5 | 82.3% | **85.7%** |
-| **Messages:** all of those needed in the top 5 | 58.1% | 57.9% |
-| **Messages:** all of those needed in the top 10 | 71.3% | **77.2%** |
+| Out of 470 questions | Words only | With `embedder="local"` | With all-MiniLM-L6-v2 |
+| --- | --- | --- | --- |
+| **Chats:** at least one with the answer in the top 5 | 96.4% | 98.3% | 98.7% |
+| **Chats:** all of those needed in the top 5 | 84.9% | 90.2% | 91.1% |
+| **Chats:** all of those needed in the top 10 | 90.6% | 95.7% | 96.4% |
+| **Messages:** at least one with the answer in the top 5 | 82.3% | 86.6% | 85.7% |
+| **Messages:** all of those needed in the top 5 | 58.1% | 63.8% | 57.9% |
+| **Messages:** all of those needed in the top 10 | 71.3% | 77.5% | 77.2% |
 
 Many questions need facts from several chats, which is why finding *all* of them is
 harder. By chance alone, these percentages can be off by up to about 5 points.
 
 Version 0.0.1 did 1 to 3 points worse in most rows, because it could not match forms of a word.
 
-**What to take from it:** pass an embedder if you can, and give your model about 10
-memories instead of the usual 5 when a question may need several.
+**What to take from it:** turn on `embedder="local"` or pass a model of your own, and
+give your language model about 10 memories instead of the usual 5 when a question may need several.
 
 ## By kind of question
 
 All the chats needed, in the top 5:
 
-| Kind | Questions | Words only | Words and meaning |
-| --- | --- | --- | --- |
-| Something the user said | 64 | 98.4% | 100% |
-| Something the assistant said | 56 | 100% | 100% |
-| A fact that changed later | 72 | 97.2% | 100% |
-| A preference that is only implied | 30 | 76.7% | 96.7% |
-| Dates and order of events | 127 | 78.7% | 85.0% |
-| Facts spread over several chats | 121 | 71.9% | 81.8% |
+| Kind | Questions | Words only | `embedder="local"` | all-MiniLM-L6-v2 |
+| --- | --- | --- | --- | --- |
+| Something the user said | 64 | 98.4% | 100% | 100% |
+| Something the assistant said | 56 | 100% | 100% | 100% |
+| A fact that changed later | 72 | 97.2% | 100% | 100% |
+| A preference that is only implied | 30 | 76.7% | 90.0% | 96.7% |
+| Dates and order of events | 127 | 78.7% | 82.7% | 85.0% |
+| Facts spread over several chats | 121 | 71.9% | 82.6% | 81.8% |
 
 ## Other languages
 
-How often a search by words alone finds the sentence with the answer among the first 5,
+How often a search finds the sentence with the answer among the first 5,
 out of 1,190 questions for each language:
 
-| Language | memorbit 0.0.1, exact words | Now |
-| --- | --- | --- |
-| English | 88.4% | **90.5%** |
-| Chinese | 9.7% | **90.3%** |
-| Japanese | 20.4% | **86.2%** |
-| Thai | 15.0% | **75.9%** |
-| Korean | 78.8% | **90.2%** |
-| Arabic | 73.8% | **83.4%** |
-| Russian | 74.9% | **86.3%** |
-| Hindi | 82.9% | **87.5%** |
-| Greek | 79.5% | **85.5%** |
-| Spanish | 85.1% | **85.7%** |
-| German | 77.8% | **79.6%** |
-| Turkish | 76.6% | **77.0%** |
-| Vietnamese | 91.1% | **91.1%** |
+| Language | memorbit 0.0.1, exact words | Words now | With `embedder="local"` |
+| --- | --- | --- | --- |
+| English | 88.4% | **90.5%** | 92.7% |
+| Chinese | 9.7% | **90.3%** | 90.3% |
+| Japanese | 20.4% | **86.2%** | 84.9% |
+| Thai | 15.0% | **75.9%** | 76.0% |
+| Korean | 78.8% | **90.2%** | 90.3% |
+| Arabic | 73.8% | **83.4%** | 86.6% |
+| Russian | 74.9% | **86.3%** | 89.7% |
+| Hindi | 82.9% | **87.5%** | 89.8% |
+| Greek | 79.5% | **85.5%** | 88.9% |
+| Spanish | 85.1% | **85.7%** | 90.3% |
+| German | 77.8% | **79.6%** | 87.0% |
+| Turkish | 76.6% | **77.0%** | 84.6% |
+| Vietnamese | 91.1% | **91.1%** | 91.0% |
 
+- **The local model** helps most in German, Turkish and Spanish, and not at all in Chinese,
+  Japanese, Thai, Korean and Vietnamese. Most of these questions share words with the
+  answer, so they show little of what it adds for questions that don't.
 - **Chinese, Japanese, Thai and Korean** are split into characters and pairs of
   neighbours. Splitting them with a dictionary (ICU) was tried too, and did no better.
 - **Arabic, Russian, Hindi, Greek and English** words are cut down to a stem.
@@ -85,7 +88,7 @@ not chats.
 - **Data:** the cleaned "S" version of September 2025. The script pins the exact file.
 - **Each question:** the user's whole history goes into memorbit, one memory per
   message, and the question is the search. A chat ranks where its best message does.
-- **Embedding model:** all-MiniLM-L6-v2, small and free, run on a normal processor. It
+- **Embedding models:** the one that `embedder="local"` uses, and all-MiniLM-L6-v2, small and free, run on a normal processor. It
   reads only the first 256 tokens of a message, so a larger model may do better.
 - **Settings:** memorbit's defaults. The 70% meaning and 30% words balance was chosen
   before this test and not adjusted to it.

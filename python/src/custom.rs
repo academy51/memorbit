@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use ::memorbit as core;
 use chrono::{DateTime, FixedOffset, Utc};
-use core::{Changes, EmbeddingModel, Error, Scope, SearchResult, Store};
+use core::{Changes, EmbeddingModel, Error, Scope, SearchResult, Store, Unembedded};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -95,6 +95,20 @@ impl Store for PythonStore {
 
     fn delete_expired(&self, now: DateTime<Utc>) -> core::Result<u64> {
         self.with(|store| store.call_method1("delete_expired", (now,))?.extract())
+    }
+
+    fn unembedded(&self) -> core::Result<Vec<Unembedded>> {
+        self.with(|store| {
+            store
+                .call_method0("unembedded")?
+                .try_iter()?
+                .map(|record| {
+                    let record = from_record(&record?)?;
+                    let scope = Scope { user_id: record.user_id, agent_id: record.agent_id };
+                    Ok(Unembedded { id: record.id, scope, text: record.text })
+                })
+                .collect()
+        })
     }
 
     fn register_embedding(&self, ours: &EmbeddingModel) -> core::Result<EmbeddingModel> {

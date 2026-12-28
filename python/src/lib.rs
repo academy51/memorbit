@@ -21,7 +21,7 @@ mod packed;
 use custom::PythonStore;
 
 pyo3::create_exception!(memorbit, StorageError, PyException, "The database failed.");
-pyo3::create_exception!(memorbit, ModelError, PyException, "The model's answer cannot be used.");
+pyo3::create_exception!(memorbit, ModelError, PyException, "A model cannot be used.");
 
 #[pyclass(frozen, subclass, name = "Store", module = "memorbit")]
 struct PyStore(ClosableStore);
@@ -173,6 +173,7 @@ impl Memory {
     #[new]
     #[pyo3(signature = (store=None, *, embedder=None, embedding_model=None, model=None, keep_sources=false))]
     fn new(
+        py: Python<'_>,
         store: Option<Bound<'_, PyAny>>,
         embedder: Option<Py<PyAny>>,
         embedding_model: Option<String>,
@@ -192,13 +193,22 @@ impl Memory {
             },
         };
         let mut inner = core::Memory::new(Arc::new(store.clone())).keep_sources(keep_sources);
-        if let Some(name) = embedding_model {
-            inner = inner.with_embedding_model(name);
-        }
-        if let Some(embedder) = embedder {
-            inner = inner.with_embedder(Box::new(move |text| {
-                Python::attach(|py| embed(py, &embedder, text)).map_err(BoxError::from)
-            }));
+        let local = match &embedder {
+            None => None,
+            Some(embedder) => embedder.extract::<String>(py).ok(),
+        };
+        if let Some(name) = local {
+            check_local(&name, embedding_model.as_deref())?;
+            inner = inner.with_local_embedder();
+        } else {
+            if let Some(name) = embedding_model {
+                inner = inner.with_embedding_model(name);
+            }
+            if let Some(embedder) = embedder {
+                inner = inner.with_embedder(Box::new(move |text| {
+                    Python::attach(|py| embed(py, &embedder, text)).map_err(BoxError::from)
+                }));
+            }
         }
         if let Some(model) = model {
             inner = inner.with_model(Box::new(move |prompt| {
@@ -382,6 +392,10 @@ impl Memory {
         py.detach(|| self.inner.forget_expired()).map_err(to_py_err)
     }
 
+    fn embed_missing(&self, py: Python<'_>) -> PyResult<u64> {
+        py.detach(|| self.inner.embed_missing()).map_err(to_py_err)
+    }
+
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         let was_open = self.store.is_open();
         py.detach(|| self.store.close());
@@ -399,6 +413,22 @@ impl Memory {
     fn __exit__(&self, py: Python<'_>, _exc: Bound<'_, PyAny>) -> PyResult<()> {
         self.close(py)
     }
+}
+
+fn check_local(embedder: &str, embedding_model: Option<&str>) -> PyResult<()> {
+    if embedder != "local" {
+        let message = format!("embedder must be \"local\" or a function, not {embedder:?}");
+        return Err(PyValueError::new_err(message));
+    }
+    if embedding_model.is_some() {
+        return Err(PyValueError::new_err("the local embedder names its own embedding_model"));
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn download_model(py: Python<'_>) -> PyResult<PathBuf> {
+    py.detach(core::download_model).map_err(to_py_err)
 }
 
 fn embed(py: Python<'_>, embedder: &Py<PyAny>, text: &str) -> PyResult<Vec<f32>> {
@@ -507,9 +537,10 @@ fn to_py_err(error: Error) -> PyErr {
     match error {
         Error::Invalid(message) => PyValueError::new_err(message),
         // The embedder is the caller's own function, so give back its own exception.
+        // Any other error is from the local one.
         Error::Embedder(error) => match error.downcast::<PyErr>() {
             Ok(error) => *error,
-            Err(error) => PyTypeError::new_err(error.to_string()),
+            Err(error) => ModelError::new_err(error.to_string()),
         },
         // So is the model.
         Error::Model(error) => match error.downcast::<PyErr>() {
@@ -539,6 +570,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(custom::count_words, module)?)?;
     module.add_function(wrap_pyfunction!(custom::query_words, module)?)?;
     module.add_function(wrap_pyfunction!(custom::revise, module)?)?;
+    module.add_function(wrap_pyfunction!(download_model, module)?)?;
     module.add_function(wrap_pyfunction!(packed::pack_entry, module)?)?;
     module.add_function(wrap_pyfunction!(packed::shortlist_size, module)?)?;
     module.add_function(wrap_pyfunction!(packed::shortlist, module)?)?;

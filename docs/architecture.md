@@ -29,7 +29,7 @@ The rules live in one place, so every language and database gets the same ones.
 ## One memory
 
 A memory is a **record**: a text, whose it is (`user_id`, and `agent_id` if it belongs to
-one agent), your metadata, dates, and a vector if you passed an embedder. The id stays the
+one agent), your metadata, dates, and a vector if you use an embedder. The id stays the
 same for as long as the memory exists. Changing the text adds a **version**.
 
 Current records and replaced versions are kept apart, in two tables in the SQL databases.
@@ -55,7 +55,7 @@ same step. Two updates at once both end up in the history.
    finds that user's memories with that word, and other users' memories cost nothing.
 3. **Meaning.** Next to each vector, the store saves a *sketch*: one bit for each number,
    which says whether it is above zero. A sketch is 32 times smaller than the vector.
-   Comparing sketches picks a few hundred likely memories, and only those are compared
+   Comparing the query's vector with the sketches picks a few hundred likely memories, and only those are compared
    exactly.
 4. Both scores are combined into one, as [Search](search.md) describes.
 

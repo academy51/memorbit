@@ -15,6 +15,8 @@ from collections.abc import Callable
 from contextlib import suppress
 from importlib.metadata import version
 from pathlib import Path
+from threading import Thread
+from typing import Literal
 
 try:
     from mcp.server import MCPServer
@@ -24,6 +26,7 @@ except ImportError as error:
 
 from ._core import (
     Memory,
+    ModelError,
     MongoDBStore,
     MySQLStore,
     PostgresStore,
@@ -34,7 +37,7 @@ from ._core import (
 )
 from .tools import MemoryTools
 
-__all__ = ["create_server", "main"]
+__all__ = ["create_server", "main", "open_memory"]
 
 # Codex may read only the first 512 characters, so this stays shorter.
 INSTRUCTIONS = """\
@@ -115,7 +118,16 @@ def main(arguments: list[str] | None = None) -> None:
         help="keep new memories to this agent or project, and still read the shared ones "
         "(MEMORBIT_AGENT, default: share everything)",
     )
+    parser.add_argument(
+        "--embedder",
+        choices=["local"],
+        default=os.environ.get("MEMORBIT_EMBEDDER") or None,
+        help="also search by meaning, with a small model on this computer. It is "
+        "downloaded once, 57 MB (MEMORBIT_EMBEDDER, default: search by words only)",
+    )
     options = parser.parse_args(arguments)
+    if options.embedder not in (None, "local"):  # argparse doesn't check a default.
+        parser.error('MEMORBIT_EMBEDDER can only be "local"')
 
     if is_url(options.store) and not options.user:
         # Several people may use one database, so a default would mix their memories.
@@ -125,7 +137,7 @@ def main(arguments: list[str] | None = None) -> None:
     except (OSError, StorageError, ValueError) as error:
         sys.exit(f"memorbit-mcp: cannot open the memory store: {error}")
     # Some tools stop the server with an interrupt, which is no error.
-    with suppress(KeyboardInterrupt), Memory(store) as memory:
+    with suppress(KeyboardInterrupt), open_memory(store, options.embedder) as memory:
         create_server(memory, user_id=options.user or "me", agent_id=options.agent).run()
 
 
@@ -137,6 +149,24 @@ def is_url(store: str) -> bool:
 def open_store(name: str) -> Store:
     """Open a SQLite file or a database URL."""
     return _open_url(name) if is_url(name) else _open_file(name)
+
+
+def open_memory(store: Store, embedder: Literal["local"] | None = None) -> Memory:
+    """Return a memory in an open store, for a server that is about to start."""
+    memory = Memory(store, embedder=embedder)
+    if embedder:
+        # In the background, because tools give up on a server that starts slowly.
+        # Searches work meanwhile, but wait for the model.
+        Thread(target=_embed_missing, args=(memory,), daemon=True).start()
+    return memory
+
+
+def _embed_missing(memory: Memory) -> None:
+    try:
+        memory.embed_missing()
+    except (ModelError, StorageError) as error:
+        # Standard output belongs to the protocol. Tools show this in their log.
+        print(f"memorbit: older memories were not embedded: {error}", file=sys.stderr)
 
 
 def _open_url(url: str) -> Store:

@@ -5,6 +5,10 @@
 ::: memorbit.Memory
 ::: memorbit.AsyncMemory
 
+## The local model
+
+::: memorbit.download_model
+
 ## Results
 
 ::: memorbit.Record

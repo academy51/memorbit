@@ -11,6 +11,7 @@ from ._core import (
     SQLiteStore,
     StorageError,
     Store,
+    download_model,
 )
 from ._custom import CustomStore
 from ._models import (
@@ -46,4 +47,5 @@ __all__ = [
     "Skipped",
     "StorageError",
     "Store",
+    "download_model",
 ]

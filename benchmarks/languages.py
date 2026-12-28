@@ -1,4 +1,4 @@
-"""Measure how well searches by words work in other languages.
+"""Measure how well search works in other languages, by words and with memorbit's own model.
 
     python benchmarks/languages.py
 
@@ -64,8 +64,7 @@ def split(text: str) -> list[tuple[int, str]]:
     return [(b, text[a:b]) for a, b in zip(places, places[1:], strict=False) if text[a:b].strip()]
 
 
-def measure(language: str) -> tuple[int, int, float]:
-    memory = Memory()
+def measure(language: str, memory: Memory) -> tuple[int, int, float]:
     questions = []
     sentences = 0
     for paragraph in load(language):
@@ -86,10 +85,13 @@ def measure(language: str) -> tuple[int, int, float]:
 
 
 def main() -> None:
-    print(f"{'':12}{'sentences':>10}{'questions':>10}{'in top 5':>10}")
+    print(f"{'':12}{'sentences':>10}{'questions':>10}{'words':>10}{'own model':>11}")
     for language in SOURCES:
-        sentences, questions, score = measure(language)
-        print(f"{language:12}{sentences:10,}{questions:10,}{score:9.1f}%", flush=True)
+        sentences, questions, words = measure(language, Memory())
+        _, _, meaning = measure(language, Memory(embedder="local"))
+        print(
+            f"{language:12}{sentences:10,}{questions:10,}{words:9.1f}%{meaning:10.1f}%", flush=True
+        )
 
 
 if __name__ == "__main__":

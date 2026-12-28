@@ -19,6 +19,11 @@ Changes that users will notice, newest first. Versions follow
   have. Forgotten memories stay gone.
 - Docs: how memorbit is built, how it compares with other libraries, an example for each
   agent framework, and examples for common jobs.
+- Search by meaning without a model of your own: `embedder="local"`, or `--embedder local`
+  for `memorbit-mcp`. It uses a small free model on your computer, downloaded once, 57 MB.
+- `embed_missing` adds embeddings to memories that were saved without them.
+- Searches by meaning over many memories miss fewer of the best matches.
+- In Rust, stores of your own need the new `only_embedding` of `Changes` in `update`.
 
 ## 0.0.1 (2026-12-28)
 

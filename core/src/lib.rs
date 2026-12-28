@@ -13,6 +13,8 @@
 
 mod error;
 mod learn;
+#[cfg(feature = "local-embedder")]
+mod local;
 mod memory;
 mod ranking;
 mod store;
@@ -22,8 +24,11 @@ pub mod words;
 
 pub use error::{BoxError, Error, Result};
 pub use learn::{Learned, Merged, Message, SkipReason, Skipped};
+#[cfg(feature = "local-embedder")]
+pub use local::download_model;
 pub use memory::{AddOptions, Embedder, Memory, Model, UpdateOptions};
 pub use ranking::rank_records;
 pub use store::{
     Changes, EmbeddingModel, Metadata, NewText, Record, Revision, Scope, SearchResult, Store,
+    Unembedded,
 };

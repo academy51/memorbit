@@ -549,6 +549,7 @@ GOOD = {
     [
         ({"MEMORBIT_ALLOW": "", "MEMORBIT_SECRET": ""}, "set MEMORBIT_SECRET, MEMORBIT_ALLOW"),
         ({"MEMORBIT_STORE": ""}, "set MEMORBIT_STORE"),
+        ({"MEMORBIT_EMBEDDER": "openai"}, 'can only be "local"'),
         ({"MEMORBIT_URL": "http://memory.example.com"}, "must start with https://"),
         ({"MEMORBIT_URL": "https://example.com/memory"}, "must look like"),
         ({"MEMORBIT_OIDC_ISSUER": "http://example.com"}, "must start with https://"),

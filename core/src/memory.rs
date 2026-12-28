@@ -8,7 +8,7 @@ use crate::learn::{self, Decision};
 use crate::stores::InMemoryStore;
 use crate::{
     BoxError, Changes, EmbeddingModel, Error, Learned, Merged, Message, Metadata, NewText, Record,
-    Result, Scope, SearchResult, SkipReason, Store,
+    Result, Scope, SearchResult, SkipReason, Store, Unembedded,
 };
 
 /// Turns text into a vector, usually by calling an embedding model.
@@ -84,6 +84,17 @@ impl Memory {
     pub fn with_embedder(mut self, embedder: Embedder) -> Self {
         self.embedder = Some(embedder);
         self
+    }
+
+    /// Search by meaning with a small model that runs in this process and knows 40
+    /// languages. Your texts stay on this computer.
+    ///
+    /// The model is downloaded when it is first needed, once per computer (57 MB).
+    /// See [`download_model`](crate::download_model) to do that ahead of time. If the
+    /// store already holds memories, call [`Memory::embed_missing`] once.
+    #[cfg(feature = "local-embedder")]
+    pub fn with_local_embedder(self) -> Self {
+        self.with_embedder(Box::new(crate::local::embed)).with_embedding_model(crate::local::NAME)
     }
 
     /// Names the model behind the embedder, so that a store filled by one model
@@ -253,7 +264,11 @@ impl Memory {
                 Some(NewText { text: text.to_owned(), source, embedding: self.embed(text)? })
             }
         };
-        self.store.update(id, scope, &Changes { updated_at: now(), text, metadata, expires_at })
+        self.store.update(
+            id,
+            scope,
+            &Changes { updated_at: now(), text, metadata, expires_at, only_embedding: false },
+        )
     }
 
     /// Permanently deletes one memory and its history. Returns whether it existed in scope.
@@ -281,6 +296,32 @@ impl Memory {
     /// database until you call this, for example once a day.
     pub fn forget_expired(&self) -> Result<u64> {
         self.store.delete_expired(Utc::now())
+    }
+
+    /// Embeds the memories of all users that were saved without an embedder, so that
+    /// searches find them by meaning too. Returns how many there were.
+    ///
+    /// Call it once after you add an embedder to a store that is already in use. Other
+    /// calls can go on meanwhile. If it stops halfway, call it again: it goes on with
+    /// what is left. Old versions in the history stay as they are.
+    pub fn embed_missing(&self) -> Result<u64> {
+        if self.embedder.is_none() {
+            return Err(Error::Invalid("embed_missing needs an embedder".into()));
+        }
+        let mut count = 0;
+        for Unembedded { id, scope, text } in self.store.unembedded()? {
+            let embedding = self.embed(&text)?;
+            let changes = Changes {
+                updated_at: now(),
+                text: Some(NewText { text, source: None, embedding }),
+                metadata: None,
+                expires_at: None,
+                only_embedding: true,
+            };
+            let updated = self.store.update(&id, &scope, &changes)?;
+            count += u64::from(updated.is_some_and(|record| record.embedding.is_some()));
+        }
+        Ok(count)
     }
 
     /// Picks out what the user said about themselves and saves what is new.
@@ -371,7 +412,13 @@ impl Memory {
                 Some(old) => {
                     let text = Some(text.clone());
                     let expires_at = Some(fact.expires_at);
-                    let changes = Changes { updated_at: now(), text, metadata: None, expires_at };
+                    let changes = Changes {
+                        updated_at: now(),
+                        text,
+                        metadata: None,
+                        expires_at,
+                        only_embedding: false,
+                    };
                     self.store.update(&old.id, scope, &changes)?
                 }
             };
@@ -482,7 +529,13 @@ impl Memory {
                     source: memory.source.clone(),
                     embedding: memory.embedding.clone(),
                 });
-                let changes = Changes { updated_at: now(), text, metadata: None, expires_at: None };
+                let changes = Changes {
+                    updated_at: now(),
+                    text,
+                    metadata: None,
+                    expires_at: None,
+                    only_embedding: false,
+                };
                 let Some(updated) = self.store.update(&kept.id, scope, &changes)? else {
                     left.push(memory);
                     continue;

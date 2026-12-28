@@ -8,6 +8,7 @@ answerable questions of [LongMemEval](https://github.com/xiaowu0162/LongMemEval)
 ```sh
 pip install . fastembed
 python benchmarks/longmemeval.py --words-only                # about a minute
+python benchmarks/longmemeval.py --no-fastembed              # with the local model, 2 minutes
 python benchmarks/longmemeval.py --output results.json       # about an hour the first time
 ```
 
@@ -31,8 +32,8 @@ python benchmarks/compare.py speed mem0              # with nothing else running
 
 It uses the vectors that `longmemeval.py` saved, or makes them, which takes about an hour.
 
-`python benchmarks/languages.py` measures searches by words in 13 languages, in about half
-a minute. It downloads 18 MB of public questions, which have their own licences: XQuAD and
+`python benchmarks/languages.py` measures searches in 13 languages, by words and with the
+local model, in about a minute. It downloads 18 MB of public questions, which have their own licences: XQuAD and
 JSQuAD CC BY-SA 4.0, KorQuAD CC BY-ND 2.0 KR.
 
 `results.json` holds the published numbers, including the split by question type. If

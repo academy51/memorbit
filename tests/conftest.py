@@ -11,6 +11,10 @@ from cloud_servers import CLOUD_SERVERS
 from memorbit import InMemoryStore, MongoDBStore, MySQLStore, PostgresStore, RedisStore, SQLiteStore
 
 POSTGRES_URL = os.environ.get("MEMORBIT_TEST_POSTGRES")
+needs_model = pytest.mark.skipif(
+    not os.environ.get("MEMORBIT_TEST_LOCAL_MODEL"),
+    reason="set MEMORBIT_TEST_LOCAL_MODEL=1 to download the local model, 57 MB, and run this",
+)
 
 
 @pytest.fixture

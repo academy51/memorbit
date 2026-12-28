@@ -15,7 +15,7 @@ use super::upgrades;
 use crate::ranking::{self, count_words, query_words};
 use crate::{
     BoxError, Changes, EmbeddingModel, Error, Metadata, Record, Result, Revision, Scope,
-    SearchResult, Store,
+    SearchResult, Store, Unembedded,
 };
 
 /// See upgrades.rs. Each entry ends by saving its version in memorbit_upgrades.
@@ -206,6 +206,47 @@ fn sketch(embedding: &[f32]) -> Option<String> {
     Some(index::sketch(embedding)?.iter().map(|byte| format!("{byte:08b}")).collect())
 }
 
+/// The embedding of a query in a form that Postgres can quickly compare with sketches.
+///
+/// Counting the bits that differ is quick, but treats all numbers of the query alike.
+/// So they are put in groups of about the same size, small ones apart from large ones,
+/// and what differs in a group counts as much as its average number. Among 33,000
+/// messages this did as well as using each number, as [`index::QuerySketch`] does.
+#[derive(Default)]
+struct QuerySigns {
+    sketch: Option<String>,
+    /// For each group, which bits are in it.
+    groups: Vec<String>,
+    /// The similarity if no bit differs, and what each bit in a group takes off.
+    weights: Vec<f64>,
+}
+
+impl QuerySigns {
+    const GROUPS: usize = 3;
+
+    fn new(embedding: Option<&[f32]>) -> Self {
+        let Some((embedding, sketch)) = embedding.and_then(|e| Some((e, sketch(e)?))) else {
+            return Self::default();
+        };
+        let scale = index::length(embedding) * index::usual_spread(embedding.len());
+        let mut places: Vec<_> = (0..embedding.len()).collect();
+        places.sort_by(|&a, &b| embedding[a].abs().total_cmp(&embedding[b].abs()));
+        let (mut groups, mut weights) = (Vec::new(), vec![0.0]);
+        for group in places.chunks(embedding.len().div_ceil(Self::GROUPS)) {
+            // As long as the sketch, which is in whole bytes.
+            let mut bits = vec![b'0'; sketch.len()];
+            group.iter().for_each(|&place| bits[place] = b'1');
+            groups.push(bits.into_iter().map(char::from).collect());
+            let sum: f64 = group.iter().map(|&place| f64::from(embedding[place].abs())).sum();
+            // A query of only zeros is like nothing.
+            let share = if scale > 0.0 { sum / scale } else { 0.0 };
+            weights[0] += share;
+            weights.push(2.0 * share / group.len() as f64);
+        }
+        Self { sketch: Some(sketch), groups, weights }
+    }
+}
+
 /// Does what rank_records does, in the database. Returns the records that may be
 /// among the best, newest first, each with its keyword score.
 ///
@@ -213,13 +254,12 @@ fn sketch(embedding: &[f32]) -> Option<String> {
 /// records have to travel. Without it, the caller does that.
 ///
 /// Parameters: user, agent, words to look for, how many records to compare in
-/// full, sketch, embedding, how many records to return.
+/// full, embedding, how many records to return, and the three parts of [`QuerySigns`].
 fn search_sql(by_meaning: bool, pgvector: Option<&str>) -> String {
     const IN_SCOPE: &str = "r.user_id = $1 AND (r.agent_id IS NULL OR r.agent_id = $2)
         AND (r.expires_at IS NULL OR r.expires_at > now())";
     let (k1, b, vector_weight) = (ranking::K1, ranking::B, ranking::VECTOR_WEIGHT);
     let shortlist = if by_meaning {
-        // The similarity is worked out as in index::QuerySketch.
         format!(
             "SELECT m.id, coalesce(k.score, 0) AS keyword
              FROM members m LEFT JOIN keywords k ON k.id = m.id
@@ -237,23 +277,27 @@ fn search_sql(by_meaning: bool, pgvector: Option<&str>) -> String {
         // The distance to a vector of only zeros is not a number.
         Some(schema) => (
             format!(
-                "CASE WHEN cardinality(current.embedding) = cardinality($6)
+                "CASE WHEN cardinality(current.embedding) = cardinality($5)
                  THEN greatest(1 - coalesce(nullif(current.embedding::{schema}.vector
-                     OPERATOR({schema}.<=>) $6::{schema}.vector, 'NaN'), 1), 0)
+                     OPERATOR({schema}.<=>) $5::{schema}.vector, 'NaN'), 1), 0)
                  ELSE 0 END"
             ),
             format!(
                 "ORDER BY {vector_weight} * similarity + (1 - {vector_weight}) * keyword DESC,
                      created_at DESC, id DESC
-                 LIMIT $7"
+                 LIMIT $6"
             ),
         ),
     };
+    let similarity_to_sketch = (1..=QuerySigns::GROUPS).fold("$9[1]".to_owned(), |sum, i| {
+        let next = i + 1;
+        format!("{sum} - $9[{next}] * bit_count((r.sketch # $7::varbit) & ($8::varbit[])[{i}])")
+    });
     format!(
         "WITH members AS (
             SELECT r.id, r.created_at, r.word_count, CASE
-                WHEN length(r.sketch) = length($5::varbit)
-                THEN greatest(cos(pi() * bit_count(r.sketch # $5::varbit) / length(r.sketch)), 0)
+                WHEN length(r.sketch) = length($7::varbit)
+                THEN least(greatest({similarity_to_sketch}, 0), 1)
                 ELSE 0 END AS similarity
             FROM memorbit_records r WHERE {IN_SCOPE} AND r.word_count IS NOT NULL
         ), totals AS MATERIALIZED (
@@ -444,6 +488,18 @@ impl Store for PostgresStore {
         Ok(rows[0].get::<_, i64>(0) as u64)
     }
 
+    fn unembedded(&self) -> Result<Vec<Unembedded>> {
+        let sql = format!(
+            "SELECT id, user_id, agent_id, text FROM memorbit_records
+             WHERE embedding IS NULL {LIVE}"
+        );
+        let found = |row: &Row| {
+            let scope = Scope { user_id: row.try_get(1)?, agent_id: row.try_get(2)? };
+            Ok(Unembedded { id: row.try_get(0)?, scope, text: row.try_get(3)? })
+        };
+        self.run(&sql, &[])?.iter().map(found).collect()
+    }
+
     fn register_embedding(&self, model: &EmbeddingModel) -> Result<EmbeddingModel> {
         self.run(
             "INSERT INTO memorbit_embedding (id, name, dimensions) VALUES (1, $1, $2)
@@ -464,7 +520,7 @@ impl Store for PostgresStore {
     ) -> Result<Vec<SearchResult>> {
         let words: Vec<i64> =
             query_words(query).iter().map(|w| index::word_key(&scope.user_id, None, w)).collect();
-        let sketch = embedding.and_then(sketch);
+        let QuerySigns { sketch, groups, weights } = QuerySigns::new(embedding);
         // Null, which Postgres reads as no limit, compares them all.
         let count = index::candidates(limit, embedding)
             .map(|count| i64::try_from(count).unwrap_or(i64::MAX));
@@ -475,9 +531,11 @@ impl Store for PostgresStore {
             (&scope.agent_id as _, Type::TEXT),
             (&words as _, Type::INT8_ARRAY),
             (&count as _, Type::INT8),
-            (&sketch as _, Type::TEXT),
             (&embedding as _, Type::FLOAT4_ARRAY),
             (&limit as _, Type::INT8),
+            (&sketch as _, Type::TEXT),
+            (&groups as _, Type::TEXT_ARRAY),
+            (&weights as _, Type::FLOAT8_ARRAY),
         ];
         let mut rows = self.run(&sql, &params)?;
         if rows[0].try_get("unindexed")? {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from abc import abstractmethod
+from collections.abc import Iterator
 from datetime import datetime
 from typing import Any
 
@@ -184,6 +185,18 @@ class SearchEngineStore(VersionedStore):
             # Memories that were being changed at the same moment are left over.
             if not answer["version_conflicts"]:
                 return int(deleted)
+
+    def unembedded(self) -> Iterator[Record]:
+        body: dict[str, Any] = {
+            "query": {"bool": {"must_not": _expired_by(utc_now())}},
+            "sort": [{"id": "asc"}],
+            "size": _PAGE,
+        }
+        while hits := self._hits(body):
+            # The index doesn't know which ones have an embedding.
+            records = [_to_record(hit["_source"]) for hit in hits]
+            yield from (record for record in records if record.embedding is None)
+            body["search_after"] = hits[-1]["sort"]
 
     def register_embedding(self, model: EmbeddingModel) -> EmbeddingModel:
         path = f"/{self._embedding_index}"

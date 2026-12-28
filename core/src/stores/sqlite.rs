@@ -15,6 +15,7 @@ use super::{index, pack, unpack, upgrades};
 use crate::ranking::{count_words, query_words};
 use crate::{
     Changes, EmbeddingModel, Error, Metadata, Record, Result, Revision, Scope, SearchResult, Store,
+    Unembedded,
 };
 
 // Replaced versions live in their own table, so searches never read them, and
@@ -494,6 +495,19 @@ impl Store for SqliteStore {
             .lock()
             .execute("DELETE FROM memorbit_records WHERE expires_at <= ?1", [to_text(now)])?;
         Ok(deleted as u64)
+    }
+
+    fn unembedded(&self) -> Result<Vec<Unembedded>> {
+        let connection = self.lock();
+        let mut statement = connection.prepare(&format!(
+            "SELECT id, user_id, agent_id, text FROM memorbit_records
+             WHERE embedding IS NULL {LIVE}"
+        ))?;
+        let found = statement.query_map([], |row| {
+            let scope = Scope { user_id: row.get(1)?, agent_id: row.get(2)? };
+            Ok(Unembedded { id: row.get(0)?, scope, text: row.get(3)? })
+        })?;
+        Ok(found.collect::<rusqlite::Result<_>>()?)
     }
 
     fn register_embedding(&self, model: &EmbeddingModel) -> Result<EmbeddingModel> {

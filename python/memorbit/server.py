@@ -29,7 +29,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from importlib.metadata import version
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote, urlencode, urlsplit
 
 try:
@@ -63,7 +63,7 @@ except ImportError as error:
     ) from error
 
 from ._core import Memory, StorageError
-from .mcp import INSTRUCTIONS, add_tools, open_store
+from .mcp import INSTRUCTIONS, add_tools, open_memory, open_store
 from .tools import MemoryTools
 
 __all__ = ["Settings", "create_app", "main"]
@@ -700,13 +700,18 @@ def main(arguments: list[str] | None = None) -> None:
         place = os.environ.get("MEMORBIT_STORE")
         if not place:
             raise ValueError("set MEMORBIT_STORE to a database URL, or to a file on a lasting disk")
+        embedder: Literal["local"] | None = None
+        if setting := os.environ.get("MEMORBIT_EMBEDDER"):
+            if setting != "local":
+                raise ValueError('MEMORBIT_EMBEDDER can only be "local"')
+            embedder = "local"
     except ValueError as error:
         parser.error(str(error))
     try:
         store = open_store(place)
     except (OSError, StorageError, ValueError) as error:
         sys.exit(f"memorbit-server: cannot open the memory store: {error}")
-    with Memory(store) as memory:
+    with open_memory(store, embedder) as memory:
         uvicorn.run(
             create_app(memory, settings),
             host=options.host,

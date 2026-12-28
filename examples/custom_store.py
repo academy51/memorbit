@@ -74,6 +74,12 @@ class DictStore(CustomStore):
                 del self.versions[id]
             return len(doomed)
 
+    def unembedded(self) -> list[Record]:
+        now = datetime.now(timezone.utc)
+        with self.lock:
+            current = [record for record, *_ in self.versions.values()]
+        return [r for r in current if r.embedding is None and not is_over(r, now)]
+
     def register_embedding(self, model: EmbeddingModel) -> EmbeddingModel:
         with self.lock:
             self.model = self.model or model

@@ -1,6 +1,7 @@
 """The shared contract. Every test here runs against every backend."""
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from time import sleep
 from uuid import uuid4
@@ -194,6 +195,49 @@ def test_update_replaces_only_what_is_given(memory):
 
     updated = memory.update(added.id, user_id="u1", metadata={})
     assert (updated.text, updated.metadata) == ("Lives in Delhi", {})
+
+
+def test_older_memories_can_be_embedded_later(store):
+    old = Memory(store)
+    shared = old.add("Loves sushi", user_id="u1", metadata={"a": 1})
+    own = old.add("Books a flight", user_id="u1", agent_id="a*[1]")
+    other = old.add("Likes noodles", user_id="u2")
+    changed = old.update(other.id, user_id="u2", text="Loves sushi")
+    soon = datetime.now(timezone.utc) + timedelta(seconds=1)
+    old.add("Loves sushi today", user_id="u2", expires_at=soon)
+    with pytest.raises(ValueError, match="needs an embedder"):
+        old.embed_missing()
+    sleep(1.1)
+
+    memory = Memory(store, embedder=embed)
+    assert memory.search("dinner", user_id="u1") == []
+    done = memory.add("Eats dinner early", user_id="u2")
+    assert memory.embed_missing() == 3
+    assert memory.embed_missing() == 0
+
+    [found] = memory.search("dinner", user_id="u1")
+    assert found.record == replace(shared, embedding=found.record.embedding)
+    assert list(found.record.embedding) == pytest.approx(embed("Loves sushi"))
+    assert memory.get(own.id, user_id="u1", agent_id="a*[1]").embedding
+    # Nothing else has changed, and the history is still there.
+    new, replaced = memory.history(other.id, user_id="u2")
+    assert new == replace(changed, embedding=new.embedding) and new.embedding
+    assert replaced.text == "Likes noodles" and replaced.embedding is None
+    assert memory.get(done.id, user_id="u2") == done
+
+
+def test_an_embedding_never_goes_to_newer_text(store):
+    old = Memory(store)
+    record = old.add("Loves sushi", user_id="u1")
+
+    def slow_embed(text):
+        # Someone changes the memory while the model is working.
+        old.update(record.id, user_id="u1", text="Books a flight")
+        return embed(text)
+
+    assert Memory(store, embedder=slow_embed).embed_missing() == 0
+    [current, _] = old.history(record.id, user_id="u1")
+    assert current.text == "Books a flight" and current.embedding is None
 
 
 def test_update_refreshes_the_embedding(store):

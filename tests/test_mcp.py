@@ -3,6 +3,7 @@ import os
 import sys
 
 import pytest
+from conftest import needs_model
 
 from memorbit import Memory, PostgresStore, SQLiteStore
 
@@ -165,3 +166,29 @@ def test_a_postgres_url_opens_that_database(postgres_url):
     asyncio.run(session())
     with Memory(PostgresStore(postgres_url)) as memory:
         assert [record.text for record in memory.recent(user_id="sam")] == ["Likes tea"]
+
+
+@needs_model
+def test_searches_by_meaning_also_find_older_memories(tmp_path):
+    file = tmp_path / "memory.db"
+    with Memory(SQLiteStore(file)) as memory:
+        memory.add("Loves sushi", user_id="me")
+        memory.add("Works at Acme", user_id="me")
+
+    async def session(**variables):
+        async with Client(program("--store", str(file), **variables)) as client:
+            for _ in range(100):
+                answer = await call(client, "search_memory", query="What should we eat for dinner?")
+                if "sushi" in answer:
+                    break
+                await asyncio.sleep(0.1)
+            return answer
+
+    assert "sushi" in asyncio.run(session(MEMORBIT_EMBEDDER="local"))
+
+
+def test_an_unknown_embedder_is_refused(monkeypatch, capsys):
+    monkeypatch.setenv("MEMORBIT_EMBEDDER", "openai")
+    with pytest.raises(SystemExit):
+        main([])
+    assert 'can only be "local"' in capsys.readouterr().err

@@ -186,6 +186,7 @@ backends!(in_memory, sqlite, postgres_server, mysql_server, mariadb_server, redi
     search_by_meaning_finds_a_small_user_in_a_crowd,
     search_uses_a_new_embedding_of_the_same_text,
     forgetting_in_bulk,
+    the_closest_of_many_is_found,
     expired_memories_are_hidden_until_they_are_deleted,
     expiry_can_change,
     learning_checks_before_saving,
@@ -385,8 +386,13 @@ fn search_equals_ranking_every_record(store: Arc<dyn Store>) {
                 let (text, embedding) = text();
                 let text = (i % 2 == 0).then_some(NewText { text, source: None, embedding });
                 let expires_at = Some(expires_at);
-                let updated_at = record.updated_at + TimeDelta::days(1);
-                let changes = Changes { updated_at, text, metadata: None, expires_at };
+                let changes = Changes {
+                    updated_at: record.updated_at + TimeDelta::days(1),
+                    text,
+                    metadata: None,
+                    expires_at,
+                    only_embedding: false,
+                };
                 store.update(&record.id, scope, &changes).unwrap().unwrap();
             }
             if i % 7 == 0 {
@@ -480,7 +486,13 @@ fn search_uses_a_new_embedding_of_the_same_text(store: Arc<dyn Store>) {
         ids.push(record.id);
     }
     let text = Some(NewText { text: "x".into(), source: None, embedding: Some(vec![1.0; 256]) });
-    let changes = Changes { updated_at: Utc::now(), text, metadata: None, expires_at: None };
+    let changes = Changes {
+        updated_at: Utc::now(),
+        text,
+        metadata: None,
+        expires_at: None,
+        only_embedding: false,
+    };
     assert_eq!(store.update(&ids[0], &scope, &changes).unwrap().unwrap().version, 1);
     let found = store.search(&scope, "y", Some(&[1.0; 256]), 1).unwrap();
     assert_eq!(found[0].record.id, ids[0]);
@@ -498,6 +510,35 @@ fn forgetting_in_bulk(store: Arc<dyn Store>) {
     assert_eq!(memory.recent(&Scope::user("u2"), None).unwrap().len(), 1);
 }
 
+/// With more records than a search compares in full, the index has to pick them well.
+fn the_closest_of_many_is_found(store: Arc<dyn Store>) {
+    let mut state = 7_u32;
+    let mut vector = move || -> Vec<f32> {
+        let mut random = || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) as f32 / (1 << 24) as f32 - 0.5
+        };
+        (0..256).map(|_| random() + random() + random()).collect()
+    };
+    let owner = Scope::user("u1");
+    let mut record = Memory::in_memory().add("tea", &owner, Metadata::new()).unwrap();
+    let mut records = Vec::new();
+    for i in 0..1000 {
+        record.id = format!("{i:032x}");
+        record.embedding = Some(vector());
+        store.insert(&record).unwrap();
+        records.push(record.clone());
+    }
+    for wanted in records.iter().step_by(50) {
+        let theirs = wanted.embedding.as_ref().unwrap();
+        let query: Vec<_> = theirs.iter().zip(vector()).map(|(a, b)| a + 1.5 * b).collect();
+        let found = store.search(&owner, "nothing", Some(&query), 1).unwrap();
+        let expected = rank_records(records.clone(), "nothing", Some(&query), 1);
+        assert_eq!(found[0].record.id, wanted.id);
+        assert!((found[0].score - expected[0].score).abs() < 1e-6);
+    }
+}
+
 fn expired_memories_are_hidden_until_they_are_deleted(store: Arc<dyn Store>) {
     let memory = Memory::new(store.clone());
     let owner = Scope::agent("u1", "a1");
@@ -508,6 +549,7 @@ fn expired_memories_are_hidden_until_they_are_deleted(store: Arc<dyn Store>) {
             text: text.map(|text| NewText { text: text.into(), source: None, embedding: None }),
             metadata: None,
             expires_at,
+            only_embedding: false,
         };
         store.update(&added.id, scope, &changes(Some("tea, later"), None)).unwrap().unwrap();
         let over = changes(None, Some(Some(added.created_at)));

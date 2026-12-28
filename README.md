@@ -155,6 +155,9 @@ Everything else is as in the Python guides, with these differences:
 - `search` takes a `Date` as `asOf`, to search what was known then.
 - You connect to a database with `await PostgresStore.connect(url)`, and in the same way
   with `MySQLStore`, `RedisStore` and `MongoDBStore`.
+- `new Memory({ store, embedder: "local" })` searches by meaning with a small model on
+  your own computer, and `await memory.embedMissing()` includes the memories you already
+  have. `downloadModel()` gets the model ahead of time.
 - `embedder` and `model` may be async functions:
 
 ```ts
@@ -512,6 +515,7 @@ goes to the model you use, like the rest of your conversation.
 | `--store` | `MEMORBIT_STORE` | another SQLite file, or a database URL from [Storage](https://github.com/academy51/memorbit#storage) |
 | `--user` | `MEMORBIT_USER` | whose memories to use. Required with a database URL. The model can't change it |
 | `--agent` | `MEMORBIT_AGENT` | keep new memories to one project or agent. It still reads the shared ones |
+| `--embedder local` | `MEMORBIT_EMBEDDER=local` | also [search by meaning](https://github.com/academy51/memorbit#search-by-meaning), with a small model on your computer. It is downloaded once, 57 MB |
 
 Put a database URL that holds a password in the variable, because other programs
 can see a command's arguments. Anyone who can change these settings can choose any
@@ -522,7 +526,10 @@ This one works only for tools on your own computer. For claude.ai, Claude's phon
 ChatGPT, host `memorbit-server`, where people sign in and each reaches only their own
 memories: [how to host it](https://github.com/academy51/memorbit/blob/main/docs/hosting.md).
 
-Search here matches words, not meaning. To add an embedder, start the server from
+Without `--embedder local`, search matches words only. With it, memories you already have
+are included too. All tools that share a memory need the same setting, because one that
+runs without it saves memories that the others find by words only, until they next start.
+To use a model of your own, start the server from
 your own script: `create_server(memory, user_id="sam").run()`, with `create_server`
 from `memorbit.mcp`.
 <!-- --8<-- [end:coding-agents] -->
@@ -530,8 +537,34 @@ from `memorbit.mcp`.
 ## Search by meaning
 
 <!-- --8<-- [start:meaning] -->
-By default search matches words, so "dinner" does not find "loves sushi". Pass
-any function that turns text into a vector to match by meaning as well:
+By default search matches words, so "Which car do I own?" does not find "Drives a
+Tesla". This matches by meaning as well, without an account or a key:
+
+```python
+memory = Memory(store, embedder="local")
+```
+
+memorbit then uses a small free model on your own computer. It downloads the model from
+Hugging Face when it first needs it, 57 MB, and keeps it for next time. Your texts never
+leave the computer.
+
+- It is made for 40 languages, and finds a fact from a question in another one.
+- It is fast, because it only looks up its words and averages them. For the same reason
+  it doesn't notice word order, and misses links that take some thought: it can fail to
+  find "Loves sushi" for "Any ideas for dinner?". On
+  [public tests](https://github.com/academy51/memorbit/blob/main/docs/quality.md) it does better than words alone, and
+  about as well as a common small model.
+- While it is in use, it takes about 75 MB of memory, once for the whole process.
+- The model is [bekko-static-embedding-v1](https://huggingface.co/hotchpotch/bekko-static-embedding-v1),
+  under the MIT licence. memorbit accepts only the exact files it was tested with.
+
+It is off by default, so that memorbit never downloads anything you didn't ask for.
+
+**Without internet, or in a Docker image**, get the model ahead of time.
+`memorbit.download_model()` does that and returns its folder. It is under your user's
+cache folder. Set `MEMORBIT_MODELS` to keep it somewhere else, and to use a copy.
+
+**To use a model of your own**, pass any function that turns text into a vector:
 
 ```python
 memory = Memory(store, embedder=lambda text: my_model.embed(text))
@@ -541,6 +574,18 @@ Vectors from different models cannot be compared, so a store holds those of one
 model. Name yours with `embedding_model="..."`, and memorbit raises an error if a
 different one is used later. Without a name it can only check the vector size. To
 change models, start a new store and add the memories again.
+
+### If you already have memories
+
+Memories saved without an embedder are found by their words only. After you add one, call
+this once:
+
+```python
+memory.embed_missing()  # returns how many
+```
+
+It covers all users and changes nothing else. If it is interrupted, call it again and it
+carries on. Old texts in the history stay as they were.
 <!-- --8<-- [end:meaning] -->
 
 ## Keep the original message
@@ -782,7 +827,7 @@ and the older version may find less.
 ### Your own database
 
 **In Python**, subclass `CustomStore`, implement its nine methods and pass it to
-`Memory`. [examples/custom_store.py](https://github.com/academy51/memorbit/blob/main/examples/custom_store.py) is a complete one
+`Memory`. A tenth, `unembedded`, is needed only for `embed_missing`. [examples/custom_store.py](https://github.com/academy51/memorbit/blob/main/examples/custom_store.py) is a complete one
 to start from. Search works without extra code; override `search` and
 `search_as_of` to use an index in your database. To check yours, add it to [tests/conftest.py](https://github.com/academy51/memorbit/blob/main/tests/conftest.py)
 and every shared test will run against it.
@@ -805,6 +850,9 @@ let sam = Scope::user("sam");
 memory.add("Allergic to peanuts", &sam, Metadata::new())?;
 let found = memory.search("Any peanuts in this?", &sam, 5)?;
 ```
+
+`Memory::new(store).with_local_embedder()` also [searches by meaning](https://github.com/academy51/memorbit#search-by-meaning).
+It needs the feature `local-embedder`, which is on by default.
 <!-- --8<-- [end:rust] -->
 
 ## Limits today
@@ -828,9 +876,11 @@ let found = memory.search("Any peanuts in this?", &sam, 5)?;
   versions of the two, with 10,000 memories, a search by words took 0.3 s and 0.6 s, and
   one by meaning 0.5 s and 1.6 s. Not measured on AWS or Azure.
 - With more than about 250 memories, a search by meaning first picks likely ones by
-  a short form of their vectors (from 256 numbers up), and can miss one. Among
-  33,000 short messages it found 99.8% of the true top 5. In-memory search misses
-  none.
+  a short form of their vectors (from 256 numbers up), and can miss one. In a simulation
+  of this step with the local model and 33,000 short messages, it kept all of the true
+  top 5 and 99.9% of the top 20. In-memory search misses none.
+- The local model is small. It averages the meanings of words, so it misses what only a
+  larger model would understand.
 - Word search finds forms of a word ("dogs" finds "dog") in English, Russian, Greek,
   Arabic, Hindi, Armenian and Tamil. Other languages in Latin letters get the English
   rules, which cover endings such as a plural "s". The rest, such as Telugu and Hebrew,
@@ -882,6 +932,9 @@ export MEMORBIT_TEST_OPENSEARCH=http://127.0.0.1:9201
 export MEMORBIT_TEST_DYNAMODB=http://127.0.0.1:8000
 export MEMORBIT_TEST_COSMOSDB=http://127.0.0.1:8081
 ```
+
+With `MEMORBIT_TEST_LOCAL_MODEL=1` the tests also download and use the local embedding
+model, 57 MB.
 <!-- --8<-- [end:tests] -->
 
 ## Releasing

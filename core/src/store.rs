@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 
-use crate::{Result, rank_records};
+use crate::{Error, Result, rank_records};
 
 pub type Metadata = serde_json::Map<String, serde_json::Value>;
 
@@ -67,7 +67,9 @@ impl Record {
     /// record, inside the same transaction that saves the result.
     pub fn revise(self, changes: &Changes) -> Revision {
         let mut current = self.clone();
-        current.updated_at = changes.updated_at;
+        if !changes.only_embedding {
+            current.updated_at = changes.updated_at;
+        }
         if let Some(metadata) = &changes.metadata {
             current.metadata = metadata.clone();
         }
@@ -76,6 +78,9 @@ impl Record {
         }
         let mut replaced = None;
         if let Some(new) = &changes.text {
+            if changes.only_embedding && new.text != self.text {
+                return Revision { current: self, replaced: None };
+            }
             current.embedding = new.embedding.clone();
             if new.text != self.text {
                 // Never earlier than valid_from, even if the clock went back.
@@ -107,6 +112,18 @@ pub struct Changes {
     pub metadata: Option<Metadata>,
     /// `Some(None)` makes the memory last.
     pub expires_at: Option<Option<DateTime<Utc>>>,
+    /// Set to give a memory the embedding in `text` and change nothing else. If its
+    /// text is another one by now, the embedding doesn't fit, and nothing changes.
+    pub only_embedding: bool,
+}
+
+/// A record without an embedding.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unembedded {
+    pub id: String,
+    /// The one that the record belongs to.
+    pub scope: Scope,
+    pub text: String,
 }
 
 /// New text always replaces the embedding and the source too, since the old ones
@@ -169,6 +186,13 @@ pub trait Store: Send + Sync {
     /// Deletes the records of all users that had expired by `now`, with all their
     /// versions. Returns the number of records.
     fn delete_expired(&self, now: DateTime<Utc>) -> Result<u64>;
+
+    /// Returns the records of all users that have no embedding and have not expired.
+    ///
+    /// Only [`Memory::embed_missing`](crate::Memory::embed_missing) needs this.
+    fn unembedded(&self) -> Result<Vec<Unembedded>> {
+        Err(Error::Invalid("this store cannot list the memories without an embedding".into()))
+    }
 
     /// Saves the embedding model if the store has none yet, and returns the saved
     /// one. The caller compares the two.

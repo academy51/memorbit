@@ -180,6 +180,17 @@ class DynamoDBStore(PackedSearchStore):
             )
         )
 
+    def unembedded(self) -> Iterator[Record]:
+        """Read the whole table, because no index knows this."""
+        request = {
+            "TableName": self._table,
+            "FilterExpression": "begins_with(sk, :memory) AND attribute_not_exists(embedding)"
+            " AND (attribute_not_exists(expires_at) OR expires_at > :now)",
+            "ExpressionAttributeValues": _dump({":memory": "memory#", ":now": to_micros(utc_now())}),
+        }
+        for page in self._client.get_paginator("scan").paginate(**request):
+            yield from (_to_record(_load(item)) for item in page["Items"])
+
     def _memories(
         self,
         user_id: str,
