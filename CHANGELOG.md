@@ -5,7 +5,8 @@ Changes that users will notice, newest first. Versions follow
 
 ## Unreleased
 
-Nothing yet.
+- The ready-made Linux packages work with glibc 2.17 or newer, so they install on older
+  systems such as Amazon Linux 2 and CentOS 7. They needed glibc 2.28 before.
 
 ## 0.0.3 (2026-12-28)
 
