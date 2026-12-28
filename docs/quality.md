@@ -6,18 +6,18 @@ public benchmark of long chat histories under the MIT licence.
 
 | Out of 470 questions | Words only | Words and meaning |
 | --- | --- | --- |
-| **Chats:** at least one with the answer in the top 5 | 96.4% | **98.1%** |
-| **Chats:** all of those needed in the top 5 | 84.9% | **89.6%** |
+| **Chats:** at least one with the answer in the top 5 | 96.4% | **98.7%** |
+| **Chats:** all of those needed in the top 5 | 84.9% | **91.1%** |
 | **Chats:** all of those needed in the top 10 | 90.6% | **96.4%** |
-| **Messages:** at least one with the answer in the top 5 | 82.3% | **84.5%** |
-| **Messages:** all of those needed in the top 5 | 58.1% | **56.4%** |
-| **Messages:** all of those needed in the top 10 | 71.3% | **75.5%** |
+| **Messages:** at least one with the answer in the top 5 | 82.3% | **85.7%** |
+| **Messages:** all of those needed in the top 5 | 58.1% | **57.9%** |
+| **Messages:** all of those needed in the top 10 | 71.3% | **77.2%** |
 
 Many questions need facts from several chats, which is why finding *all* of them is
 harder. By chance alone, these percentages can be off by up to about 5 points.
 
-"Words only" was measured again after searches learned to match forms of a word, which
-raised it by 1 to 3 points in most rows. "Words and meaning" is from before that change.
+Both were measured after searches learned to match forms of a word. That raised "words
+only" by 1 to 3 points, and "words and meaning" by up to 2.
 
 **What to take from it:** pass an embedder if you can, and give your model about 10
 memories instead of the usual 5 when a question may need several.
@@ -32,8 +32,8 @@ All the chats needed, in the top 5:
 | Something the assistant said | 56 | 100% | 100% |
 | A fact that changed later | 72 | 97.2% | 100% |
 | A preference that is only implied | 30 | 76.7% | 96.7% |
-| Dates and order of events | 127 | 78.7% | 83.5% |
-| Facts spread over several chats | 121 | 71.9% | 77.7% |
+| Dates and order of events | 127 | 78.7% | 85.0% |
+| Facts spread over several chats | 121 | 71.9% | 81.8% |
 
 ## Other languages
 
